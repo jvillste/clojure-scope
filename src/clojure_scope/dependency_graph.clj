@@ -1,12 +1,15 @@
 (ns clojure-scope.dependency-graph
   (:require
+   [clodin.compiler :as compiler]
    [clojure-scope.call-tree :as call-tree]
    [clojure-scope.core :as clojure-scope]
    [clojure-scope.spring-layout :as spring-layout]
    [clojure-scope.ui :as ui]
    [clojure.test :refer [deftest is testing]]
+   [flow-gl.graphics.buffered-image :as buffered-image]
    [flow-gl.graphics.font :as font]
    [flow-gl.gui.path :as path]
+   [flow-gl.graphics.path :as graphics-path]
    [flow-gl.gui.polygon :as polygon]
    [flow-gl.gui.scene-graph :as scene-graph]
    [flow-gl.gui.visuals :as visuals]
@@ -242,18 +245,49 @@
       (is (< (:y left) 10))
       (is (< (:y right) 10)))))
 
+(defn polygon-origin [points]
+  {:x (apply min (map :x points))
+   :y (apply min (map :y points))})
+
+(defn line-origin [point-1 point-2]
+  (polygon-origin [point-1 point-2]))
+
+(defn translate-to-origin [new-origin point]
+  {:x (- (:x point)
+         (:x new-origin))
+   :y (- (:y point)
+         (:y new-origin))})
+
+(defn path [color line-width points]
+  (let [local-origin (polygon-origin points)]
+
+    (merge (path/path color
+                      line-width
+                      (map (partial translate-to-origin local-origin)
+                           points))
+           local-origin)))
+
+(defn polygon [line-color fill-color line-width points]
+  (let [local-origin (polygon-origin points)]
+    (merge (polygon/polygon line-color
+                            fill-color
+                            line-width
+                            (map (partial translate-to-origin local-origin)
+                                 points))
+           local-origin)))
+
 (defn arrow [from to]
   {:type :arrow
    :get-size layouts/fit-to-children-get-size
-   :children [(path/path [1.0 1.0 1.0]
-                         2
-                         [from
-                          to])
+   :children [(path [1.0 1.0 1.0]
+                    2
+                    [from
+                     to])
 
-              (polygon/polygon [1.0 1.0 1.0]
-                               2
-                               [1.0 1.0 1.0]
-                               (arrow-head-coordinates from to))]})
+              (polygon [1.0 1.0 1.0]
+                       [1.0 1.0 1.0]
+                       2
+                       (arrow-head-coordinates from to))]})
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
   (when (and (= (:type event) :key-pressed)
@@ -278,30 +312,52 @@
         :stop)
     event))
 
+(defn render-graph [layout buffered-image _graphics _original-node]
+  (visuals/image (let [graphics (buffered-image/get-graphics buffered-image)]
+                   (graphics-path/draw graphics
+                                       [1.0 1.0 1.0]
+                                       5
+                                       [{:x 0 :y 0}
+                                        {:x 500 :y 500}])
+                   buffered-image)))
+
+
 (defn spring-view [dependency-graph]
   (let [layout (spring-layout/layout-dependency-graph dependency-graph
                                                       {:node-distance 50
                                                        :iterations 1000})
         state-atom (dependable-atom/atom {:scale 2.0
-                                          :meta-down? false})]
+                                          :meta-down? false
+                                          :buffered-image (buffered-image/create 500
+                                                                                 500)})]
     (fn [dependency-graph]
       (let [state @state-atom]
         {:type :spring-view
          :children [[ui/scroll-pane {:type :spring-superimpose
-                                     :node (layouts/superimpose (concat #_[(visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
-                                                                           #_(assoc :width 500
-                                                                                    :height 500
-                                                                                    )]
-                                                                        (for [[var coordinates] layout]
-                                                                          {:node [spring-graph-text (second var)]
-                                                                           ;; (visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
-                                                                           ;; :width 20
-                                                                           ;; ;;:height 20
-                                                                           :x (* (:scale state) (:x coordinates))
-                                                                           :y (* (:scale state) (:y coordinates))})
-                                                                        (for [{:keys [dependent dependency]} dependency-graph]
-                                                                          (arrow (scale-coordinates (:scale state) (get layout dependent))
-                                                                                 (scale-coordinates (:scale state) (get layout dependency))))))
+                                     :node {:render [render-graph layout (:buffered-image state)]}
+                                     #_(layouts/superimpose (concat #_[(visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
+                                                                       #_(assoc :width 500
+                                                                                :height 500
+                                                                                )]
+                                                                    (for [[var coordinates] layout]
+                                                                      {:node [spring-graph-text (second var)]
+                                                                       ;; (visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
+                                                                       ;; :width 20
+                                                                       ;; ;;:height 20
+                                                                       :x (* (:scale state) (:x coordinates))
+                                                                       :y (* (:scale state) (:y coordinates))})
+                                                                    (for [{:keys [dependent dependency]} dependency-graph]
+                                                                      (let [dependent-position (scale-coordinates (:scale state)
+                                                                                                                  (get layout dependent))
+                                                                            dependency-position (scale-coordinates (:scale state)
+                                                                                                                   (get layout dependency))
+                                                                            arrow-origin (line-origin dependent-position
+                                                                                                      dependency-position)]
+                                                                        (merge (arrow (translate-to-origin arrow-origin
+                                                                                                           dependency-position)
+                                                                                      (translate-to-origin arrow-origin
+                                                                                                           dependent-position))
+                                                                               arrow-origin)))))
                                      :x 1500
                                      :y 300}]]
          :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
@@ -312,10 +368,12 @@
 (defn tagging-view-demo []
   [tagging-view analysis])
 
+(defn spring-view-demo []
+  [spring-view (:dependency-graph mappa/mappa-core-analysis)])
 
-(application/def-start tagging-view-demo)
-#_(application/def-start spring-view-demo)
+#_(application/def-start tagging-view-demo)
+(application/def-start spring-view-demo)
 
-(when (deref mappa/event-channel-atom)
+#_(when (deref mappa/event-channel-atom)
   (clojure.core.async/>!! @mappa/event-channel-atom
                           {:type :reset}))
