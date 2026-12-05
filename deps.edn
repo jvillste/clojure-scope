@@ -6,7 +6,8 @@
         io.github.weavejester/medley {:git/tag "1.10.0" :git/sha "7bf2619"}
         flow-gl/flow-gl {;; :mvn/version "4"
                          :local/root "../flow-gl"}
-        clodin/clodin {:local/root "../clodin"}}
+        clodin/clodin {:local/root "../clodin"}
+        logga/logga {:local/root "../logga"}}
 
  :aliases {:run {:main-opts ["-m" "clojure-scope.core"]}
            :test {:extra-paths ["test"]

@@ -1,6 +1,5 @@
 (ns clojure-scope.dependency-graph
   (:require
-   [clodin.compiler :as compiler]
    [clojure-scope.call-tree :as call-tree]
    [clojure-scope.core :as clojure-scope]
    [clojure-scope.spring-layout :as spring-layout]
@@ -8,8 +7,9 @@
    [clojure.test :refer [deftest is testing]]
    [flow-gl.graphics.buffered-image :as buffered-image]
    [flow-gl.graphics.font :as font]
-   [flow-gl.gui.path :as path]
    [flow-gl.graphics.path :as graphics-path]
+   [flow-gl.gui.animation :as animation]
+   [flow-gl.gui.path :as path]
    [flow-gl.gui.polygon :as polygon]
    [flow-gl.gui.scene-graph :as scene-graph]
    [flow-gl.gui.visuals :as visuals]
@@ -85,7 +85,6 @@
                                                ["ns" "c"]
                                                ["ns" "d"]]))))
 
-
 (defn- line-from-node [from-node to-node]
   "returns a line from the middle of the right edge of from-node
    to the middle of the left edge of to-node"
@@ -145,9 +144,7 @@
                           {:dependent :c1
                            :dependency :b2}]]
     (partition-by-dependency-chain-depth dependency-graph
-                                         (dependency-graph-to-vars dependency-graph)))
-  )
-
+                                         (dependency-graph-to-vars dependency-graph))))
 
 (defn dependency-graph-view [dependency-graph vars]
   (let [scene-graph (layouts/horizontally-2 {:margin 500 :centered false}
@@ -173,17 +170,7 @@
 
 (declare analysis source-by-var)
 
-(comment
-  (do (def clj-kondo-analysis (clojure-scope/clj-kondo-analysis "src"
-                                                                {:clj-kondo-config {:lint-as {'promesa.core/let 'clojure.core/let}}}))
-      (def analysis (clojure-scope/analysis clj-kondo-analysis))
 
-      (def core-analysis (clojure-scope/filter-analysis-by-namespace "clojure-scope.core" analysis))
-
-      (def source-by-var (call-tree/source-code-by-var (into {}
-                                                             (map (juxt clojure-scope/var-id identity))
-                                                             (:var-definitions clj-kondo-analysis)))))
-  )
 
 (defn demo-view []
   [dependency-graph-view (:dependency-graph analysis) source-by-var])
@@ -198,8 +185,7 @@
 (comment
   (first (partition-by-dependency-chain-depth (:dependency-graph analysis)
                                               (->> (:var-definitions analysis)
-                                                   (map clojure-scope/var-definition-to-var))))
-  )
+                                                   (map clojure-scope/var-definition-to-var)))))
 
 (def spring-graph-font (font/create-by-name "CourierNewPSMT" 30))
 
@@ -290,6 +276,10 @@
                        (arrow-head-coordinates from to))]})
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
+  (animation/swap-state! animation/start :graph 5000)
+  #_(prn '(animation/phase! :graph) (animation/phase! :graph))
+  #_(prn @animation/state-atom) ;; TODO: remove me
+
   (when (and (= (:type event) :key-pressed)
              (= :meta (:key event)))
     (swap! state-atom assoc :meta-down? true))
@@ -313,14 +303,21 @@
     event))
 
 (defn render-graph [layout buffered-image _graphics _original-node]
+  #_(prn '(animation/phase! :graph) (animation/phase! :graph)) ;; TODO: remove me
+
   (visuals/image (let [graphics (buffered-image/get-graphics buffered-image)]
                    (graphics-path/draw graphics
                                        [1.0 1.0 1.0]
                                        5
                                        [{:x 0 :y 0}
-                                        {:x 500 :y 500}])
-                   buffered-image)))
+                                        {:x (+ 50 (* 200 (animation/phase! :graph)))
 
+                                         #_(* (mod (/ (System/currentTimeMillis)
+                                                      1000)
+                                                   2)
+                                              500)
+                                         :y 200}])
+                   buffered-image)))
 
 (defn spring-view [dependency-graph]
   (let [layout (spring-layout/layout-dependency-graph dependency-graph
@@ -331,49 +328,71 @@
                                           :buffered-image (buffered-image/create 500
                                                                                  500)})]
     (fn [dependency-graph]
+      (animation/swap-state! animation/set-wake-up 100)
       (let [state @state-atom]
+        (animation/time!)
         {:type :spring-view
-         :children [[ui/scroll-pane {:type :spring-superimpose
-                                     :node {:render [render-graph layout (:buffered-image state)]}
-                                     #_(layouts/superimpose (concat #_[(visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
-                                                                       #_(assoc :width 500
-                                                                                :height 500
-                                                                                )]
-                                                                    (for [[var coordinates] layout]
-                                                                      {:node [spring-graph-text (second var)]
-                                                                       ;; (visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
-                                                                       ;; :width 20
-                                                                       ;; ;;:height 20
-                                                                       :x (* (:scale state) (:x coordinates))
-                                                                       :y (* (:scale state) (:y coordinates))})
-                                                                    (for [{:keys [dependent dependency]} dependency-graph]
-                                                                      (let [dependent-position (scale-coordinates (:scale state)
-                                                                                                                  (get layout dependent))
-                                                                            dependency-position (scale-coordinates (:scale state)
-                                                                                                                   (get layout dependency))
-                                                                            arrow-origin (line-origin dependent-position
-                                                                                                      dependency-position)]
-                                                                        (merge (arrow (translate-to-origin arrow-origin
-                                                                                                           dependency-position)
-                                                                                      (translate-to-origin arrow-origin
-                                                                                                           dependent-position))
-                                                                               arrow-origin)))))
-                                     :x 1500
-                                     :y 300}]]
+         :children [[ui/scroll-pane #_(spring-graph-text (str (animation/time!)))
+
+                     {:type :spring-superimpose
+                      :node #_(spring-graph-text (str (animation/time!)))
+                      {:render [render-graph layout (:buffered-image state)]}
+                      #_(layouts/superimpose (concat #_[(visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
+                                                        #_(assoc :width 500
+                                                                 :height 500)]
+                                                     (for [[var coordinates] layout]
+                                                       {:node [spring-graph-text (second var)]
+                                                        ;; (visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
+                                                        ;; :width 20
+                                                        ;; ;;:height 20
+                                                        :x (* (:scale state) (:x coordinates))
+                                                        :y (* (:scale state) (:y coordinates))})
+                                                     (for [{:keys [dependent dependency]} dependency-graph]
+                                                       (let [dependent-position (scale-coordinates (:scale state)
+                                                                                                   (get layout dependent))
+                                                             dependency-position (scale-coordinates (:scale state)
+                                                                                                    (get layout dependency))
+                                                             arrow-origin (line-origin dependent-position
+                                                                                       dependency-position)]
+                                                         (merge (arrow (translate-to-origin arrow-origin
+                                                                                            dependency-position)
+                                                                       (translate-to-origin arrow-origin
+                                                                                            dependent-position))
+                                                                arrow-origin)))))
+                      ;; :x 1500
+                      ;; :y 300
+                      }]]
          :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
          :can-gain-focus? true
          :mouse-event-handler [spring-view-mouse-event-handler state-atom]}))))
 
+(defn analyze! []
+  (def clj-kondo-analysis (clojure-scope/clj-kondo-analysis "src"
+                                                            {:clj-kondo-config {:lint-as {'promesa.core/let 'clojure.core/let}}}))
+  (def analysis (clojure-scope/analysis clj-kondo-analysis))
+
+  (def core-analysis (clojure-scope/filter-analysis-by-namespace "clojure-scope.core" analysis))
+
+  (def source-by-var (call-tree/source-code-by-var (into {}
+                                                         (map (juxt clojure-scope/var-id identity))
+                                                         (:var-definitions clj-kondo-analysis)))))
+
+(defn animation-demo []
+  (animation/swap-state! animation/set-wake-up 100)
+  (spring-graph-text (str (animation/time!))))
 
 (defn tagging-view-demo []
   [tagging-view analysis])
 
 (defn spring-view-demo []
-  [spring-view (:dependency-graph mappa/mappa-core-analysis)])
+  (analyze!)
+  (animation/swap-state! animation/start :graph 5000)
+  [spring-view (:dependency-graph analysis)])
 
 #_(application/def-start tagging-view-demo)
 (application/def-start spring-view-demo)
+#_(application/def-start animation-demo)
 
 #_(when (deref mappa/event-channel-atom)
-  (clojure.core.async/>!! @mappa/event-channel-atom
-                          {:type :reset}))
+    (clojure.core.async/>!! @mappa/event-channel-atom
+                            {:type :reset}))
