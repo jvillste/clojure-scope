@@ -286,6 +286,25 @@
 
 (declare anchored-zoom zoom-factor)
 
+(defn- wheel-zoom-multiplier
+  [event]
+  (let [precise (:precise-wheel-rotation event)
+        amount (if (and precise (not (zero? (double precise))))
+                 precise
+                 (or (:wheel-rotation event) 0.0))]
+    (Math/pow zoom-factor (double amount))))
+
+(deftest test-wheel-zoom-multiplier
+  (is (< 1.0 (wheel-zoom-multiplier {:precise-wheel-rotation 0.5})))
+  (is (< (wheel-zoom-multiplier {:precise-wheel-rotation 0.5})
+         (wheel-zoom-multiplier {:precise-wheel-rotation 1.0})))
+  (is (< (wheel-zoom-multiplier {:precise-wheel-rotation -1.0}) 1.0))
+  (is (= 1.0 (wheel-zoom-multiplier {:precise-wheel-rotation 0.0})))
+  (is (< 1.0 (wheel-zoom-multiplier {:precise-wheel-rotation 0.0 :wheel-rotation 1})))
+  (is (< (Math/abs (- (wheel-zoom-multiplier {:wheel-rotation -1})
+                      (/ 1.0 zoom-factor)))
+         1.0e-9)))
+
 (defn spring-view-mouse-event-handler [state-atom _node event]
   (if (and (= :mouse-wheel-rotated
               (:type event))
@@ -297,9 +316,7 @@
     (let [{:keys [scale positions-array node-count canvas-width canvas-height
                   scroll-state-atom]} @state-atom
           scroll @scroll-state-atom
-          zoom-multiplier (if (neg? (:wheel-rotation event))
-                            (/ 1.0 zoom-factor)
-                            zoom-factor)
+          zoom-multiplier (wheel-zoom-multiplier event)
           [new-scale new-scroll-x new-scroll-y]
           (anchored-zoom scale zoom-multiplier (:x event) (:y event)
                          (:x scroll) (:y scroll)
