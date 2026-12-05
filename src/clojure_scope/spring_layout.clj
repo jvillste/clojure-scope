@@ -5,6 +5,9 @@
 (def ^:private minimum-distance
   1.0e-9)
 
+(def ^:private layout-gravity
+  0.01)
+
 (defn- dependency-graph-vars
   "returns the vars in the dependency graph in the order they first appear"
   [dependency-graph]
@@ -239,19 +242,27 @@
   moved by the sum of the repulsion of all other nodes and the attraction of
   its dependencies"
   [positions neighbours node-distance temperature]
-  (apply-displacements
-   positions
-   (vec (for [node-index (range (count positions))]
-          (let [[repulsion-x repulsion-y] (repulsive-displacement positions
-                                                                  node-distance
-                                                                  node-index)
-                [attraction-x attraction-y] (attraction-displacement positions
-                                                                     neighbours
-                                                                     node-distance
-                                                                     node-index)]
-            [(+ repulsion-x attraction-x)
-             (+ repulsion-y attraction-y)])))
-   temperature))
+  (let [node-count (count positions)]
+    (if (zero? node-count)
+      positions
+      (let [centroid-x (/ (reduce + (map first positions)) node-count)
+            centroid-y (/ (reduce + (map second positions)) node-count)]
+        (apply-displacements
+         positions
+         (vec (for [node-index (range node-count)]
+                (let [[repulsion-x repulsion-y] (repulsive-displacement positions
+                                                                        node-distance
+                                                                        node-index)
+                      [attraction-x attraction-y] (attraction-displacement positions
+                                                                           neighbours
+                                                                           node-distance
+                                                                           node-index)
+                      [position-x position-y] (nth positions node-index)]
+                  [(+ repulsion-x attraction-x
+                      (* layout-gravity (- centroid-x position-x)))
+                   (+ repulsion-y attraction-y
+                      (* layout-gravity (- centroid-y position-y)))])))
+         temperature)))))
 
 (deftest test-step-layout
   (testing "pulls two connected nodes together when they are further apart than the node distance"
@@ -410,3 +421,19 @@
                                              {:node-distance 10})]
       (is (not= (:a positions) (:b positions)))
       (is (< 1.0 (mean-distance positions [[:a :b]]))))))
+
+(deftest test-disconnected-clusters-stay-bounded
+  (testing "separate clusters are pulled towards each other instead of drifting away"
+    (let [positions (layout-dependency-graph [{:dependent :a
+                                               :dependency :b}
+                                              {:dependent :c
+                                               :dependency :d}]
+                                             {:node-distance 10
+                                              :iterations 2000})
+          maximum-coordinate (apply max
+                                    (map (fn [{:keys [x y]}]
+                                           (max (Math/abs (double x))
+                                                (Math/abs (double y))))
+                                         (vals positions)))]
+      (is (< maximum-coordinate 150.0)
+          (str "clusters drifted to " maximum-coordinate)))))

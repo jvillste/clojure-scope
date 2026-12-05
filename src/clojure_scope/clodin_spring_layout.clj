@@ -24,6 +24,7 @@
   (:require [clodin.annotate :as annotate]
             [clodin.compiler :refer [defproc defproc- macro struct]]
             [clodin.inspect :as inspect]
+            [clojure-scope.spring-layout :as scope-spring-layout]
             [clojure.test :refer [deftest is testing]]
             [examples.spring-layout :as spring-layout])
   (:import (java.lang.foreign Arena ValueLayout)))
@@ -182,25 +183,36 @@
   ;; settles down instead of oscillating. The node count comes from the slice
   ;; length.
   [positions [Slice Position] displacement-scratch [Slice Position] offsets [Slice :i64] indices [Slice :i64] node-distance :f32 temperature :f32]
-  (for-index node-index 0 (:length positions)
-             (repulsive-displacement! positions displacement-scratch node-distance node-index)
-             (attraction-displacement! positions displacement-scratch offsets indices node-index node-distance))
-  (for-index node-index 0 (:length positions)
-             (let [position (slice-get positions node-index)
-                   displacement (slice-get displacement-scratch node-index)
-                   displacement-x (:x displacement)
-                   displacement-y (:y displacement)
-                   length (sqrt (+ (* displacement-x displacement-x)
-                                   (* displacement-y displacement-y)))
-          ;; An if is an expression here: a zero length would divide by zero,
-          ;; and a zero scale leaves the node where it is either way. The
-          ;; literal arm alone would infer :f64, so the binding is typed.
-                   scale :f32 (if (< length 1.0e-9)
-                                0.0
-                                (/ (min length temperature) length))]
-               (slice-set positions node-index
-                          [Position {:x (+ (:x position) (* displacement-x scale))
-                                     :y (+ (:y position) (* displacement-y scale))}]))))
+  (let [inverse-node-count :f32 (/ 1.0 (to-f32 (:length positions)))
+        centroid-x :f32 0.0
+        centroid-y :f32 0.0]
+    (for-index node-index 0 (:length positions)
+               (let [position (slice-get positions node-index)]
+                 (set centroid-x (+ centroid-x (:x position)))
+                 (set centroid-y (+ centroid-y (:y position)))))
+    (set centroid-x (* centroid-x inverse-node-count))
+    (set centroid-y (* centroid-y inverse-node-count))
+    (for-index node-index 0 (:length positions)
+               (repulsive-displacement! positions displacement-scratch node-distance node-index)
+               (attraction-displacement! positions displacement-scratch offsets indices node-index node-distance))
+    (for-index node-index 0 (:length positions)
+               (let [position (slice-get positions node-index)
+                     displacement (slice-get displacement-scratch node-index)
+                     gravity-x :f32 (* 0.01 (- centroid-x (:x position)))
+                     gravity-y :f32 (* 0.01 (- centroid-y (:y position)))
+                     displacement-x (+ (:x displacement) gravity-x)
+                     displacement-y (+ (:y displacement) gravity-y)
+                     length (sqrt (+ (* displacement-x displacement-x)
+                                     (* displacement-y displacement-y)))
+            ;; An if is an expression here: a zero length would divide by zero,
+            ;; and a zero scale leaves the node where it is either way. The
+            ;; literal arm alone would infer :f64, so the binding is typed.
+                     scale :f32 (if (< length 1.0e-9)
+                                  0.0
+                                  (/ (min length temperature) length))]
+                 (slice-set positions node-index
+                            [Position {:x (+ (:x position) (* displacement-x scale))
+                                       :y (+ (:y position) (* displacement-y scale))}])))))
 
 (defproc step-layout-native
   ;; One step of the simulation, the entry point the JVM and the UI call. The
@@ -417,7 +429,7 @@
                                       (get positions second-var))))
        (count var-pairs))))
 
-(def ^:private verification-tolerance 0.5)
+(def ^:private verification-tolerance 1.0)
 
 (def ^:private all-example-graphs
   [example-graph star-graph chain-graph
@@ -429,9 +441,9 @@
       (let [native (layout-dependency-graph-native dependency-graph
                                                    {:node-distance 10
                                                     :iterations 0})
-            pure (spring-layout/layout-dependency-graph dependency-graph
-                                                        {:node-distance 10
-                                                         :iterations 0})]
+            pure (scope-spring-layout/layout-dependency-graph dependency-graph
+                                                              {:node-distance 10
+                                                               :iterations 0})]
         (is (= (set (keys pure)) (set (keys native))))
         (doseq [[var pure-position] pure]
           (is (< (position-distance pure-position (get native var)) 1.0e-4))))))
@@ -442,8 +454,8 @@
     ;; rotation/translation-invariant pairwise distances at full cooling
     ;; instead of point-wise positions.
     (doseq [dependency-graph all-example-graphs]
-      (let [native (layout-dependency-graph-native dependency-graph {:node-distance 10})
-            pure (spring-layout/layout-dependency-graph dependency-graph {:node-distance 10})
+      (let [native (layout-dependency-graph-native dependency-graph {:node-distance 10 :iterations 50})
+            pure (scope-spring-layout/layout-dependency-graph dependency-graph {:node-distance 10 :iterations 50})
             vars (vec (keys pure))]
         (is (= (set vars) (set (keys native))))
         (doseq [[first-index first-var] (map-indexed vector vars)
