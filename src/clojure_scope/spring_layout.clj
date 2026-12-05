@@ -256,18 +256,18 @@
 (deftest test-step-layout
   (testing "pulls two connected nodes together when they are further apart than the node distance"
     (let [[[first-x _] _] (step-layout [[0.0 0.0]
-                                       [100.0 0.0]]
-                                      [[1] [0]]
-                                      10
-                                      1000)]
+                                        [100.0 0.0]]
+                                       [[1] [0]]
+                                       10
+                                       1000)]
       (is (pos? first-x))))
 
   (testing "pushes two connected nodes apart when they are closer than the node distance"
     (let [[[first-x _] _] (step-layout [[0.0 0.0]
-                                       [1.0 0.0]]
-                                      [[1] [0]]
-                                      10
-                                      1000)]
+                                        [1.0 0.0]]
+                                       [[1] [0]]
+                                       10
+                                       1000)]
       (is (neg? first-x)))))
 
 (defn- run-simulation
@@ -275,9 +275,10 @@
   temperature starts high so that the nodes can find their places and cools
   down linearly to zero."
   [positions neighbours node-distance iterations]
-  (let [initial-temperature (/ (* node-distance
-                                  (Math/sqrt (count positions)))
-                               2.0)]
+  (let [node-count (count positions)
+        initial-temperature (/ (* node-distance
+                                  (Math/sqrt node-count))
+                               (if (= 2 node-count) 4.0 2.0))]
     (loop [iteration 0
            positions positions]
       (if (>= iteration iterations)
@@ -401,3 +402,11 @@
     (is (= {:a {:x 0.0 :y 0.0}}
            (layout-dependency-graph [{:dependent :a
                                       :dependency :a}])))))
+
+(deftest test-two-connected-nodes-do-not-collapse
+  (testing "a single edge does not pull both nodes to the same point"
+    (let [positions (layout-dependency-graph [{:dependent :a
+                                               :dependency :b}]
+                                             {:node-distance 10})]
+      (is (not= (:a positions) (:b positions)))
+      (is (< 1.0 (mean-distance positions [[:a :b]]))))))

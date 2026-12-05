@@ -81,8 +81,9 @@
                                                    event)}))))
 
 (defn scroll-pane-mouse-event-handler [state-atom _node event]
-  (when (= :mouse-wheel-rotated
-           (:type event))
+  (when (and (= :mouse-wheel-rotated
+                (:type event))
+             (not (:meta event)))
     (swap! state-atom
            update
            (if (:horizontal? event)
@@ -91,17 +92,22 @@
              (- value (* 10 (:precise-wheel-rotation event))))))
 
   event)
-(defn scroll-pane [_content]
-  (let [state-atom (dependable-atom/atom {:x 0 :y 0})]
-    (fn [content]
-      (assoc #_(visuals/clip )
-             (layouts/transpose (:x @state-atom)
-                                (:y @state-atom)
-                                content)
-             ;; :width 500
-             ;; :height 500
-             :type :scroll-pane
-             :mouse-event-handler [scroll-pane-mouse-event-handler state-atom]))))
+
+(defn- scroll-pane-view [state-atom content]
+  (assoc (layouts/transpose (:x @state-atom)
+                            (:y @state-atom)
+                            content)
+         :type :scroll-pane
+         :mouse-event-handler [scroll-pane-mouse-event-handler state-atom]))
+
+(defn scroll-pane
+  ([content]
+   (let [state-atom (dependable-atom/atom {:x 0 :y 0})]
+     (fn [content]
+       (scroll-pane-view state-atom content))))
+  ([content state-atom]
+   (fn [content _state-atom]
+     (scroll-pane-view state-atom content))))
 
 (defn root-view [analysis _source-by-var & [{:keys [initial-focused-var]}]]
   (let [root-vars (clojure-scope/root-vars (:dependency-graph analysis)
@@ -148,11 +154,8 @@
                                                                                                                                                     (:focused-var state))]
                                                                                                       [var-view state-atom analysis var]))))
 
-
-                                                                       #_(layouts/with-maximum-size 500 50
-                                                                           )
-                                                                       #_[scroll-pane
-                                                                          ]
+                                                                       #_(layouts/with-maximum-size 500 50)
+                                                                       #_[scroll-pane]
                                                                        (box (layouts/with-minimum-size 500 nil
                                                                               (layouts/vertically-2 {:margin 10}
                                                                                                     (let [implementing-vars (clojure-scope/sorted-implementing-vars analysis
@@ -169,7 +172,7 @@
                                                                                                                                           {:color [1.0 0.0 0.0]}))))))))))
                                          :z 1}
 
-                                        #_[scroll-pane ]
+                                        #_[scroll-pane]
                                         (layouts/vertically-2 {}
                                                               (for [row (string/split (get source-by-var (:focused-var state)) #"\n")]
                                                                 (text row))))))
@@ -204,8 +207,7 @@
 
       (def source-by-var (call-tree/source-code-by-var (into {}
                                                              (map (juxt clojure-scope/var-id identity))
-                                                             (:var-definitions clj-kondo-analysis)))))
-  )
+                                                             (:var-definitions clj-kondo-analysis))))))
 
 (defn analysis-view []
   [root-view analysis source-by-var])

@@ -1,13 +1,11 @@
 (ns clojure-scope.dependency-graph
   (:require
    [clojure-scope.call-tree :as call-tree]
+   [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
-   [clojure-scope.spring-layout :as spring-layout]
    [clojure-scope.ui :as ui]
    [clojure.test :refer [deftest is testing]]
-   [flow-gl.graphics.buffered-image :as buffered-image]
    [flow-gl.graphics.font :as font]
-   [flow-gl.graphics.path :as graphics-path]
    [flow-gl.gui.animation :as animation]
    [flow-gl.gui.path :as path]
    [flow-gl.gui.polygon :as polygon]
@@ -16,9 +14,14 @@
    [fungl.application :as application]
    [fungl.dependable-atom :as dependable-atom]
    [fungl.layout :as layout]
+   [fungl.layout.placing :as placing]
    [fungl.layouts :as layouts]
    [fungl.view-compiler :as view-compiler]
-   [medley.core :as medley]))
+   [medley.core :as medley])
+  (:import
+   (java.awt BasicStroke Color RenderingHints)
+   (java.awt.geom Ellipse2D$Double Path2D$Double)
+   (java.lang.foreign Arena MemorySegment ValueLayout)))
 
 (defn dependency-chain-depth
   "returns the length of the longest dependency path starting from the given var"
@@ -170,8 +173,6 @@
 
 (declare analysis source-by-var)
 
-
-
 (defn demo-view []
   [dependency-graph-view (:dependency-graph analysis) source-by-var])
 
@@ -276,16 +277,14 @@
                        (arrow-head-coordinates from to))]})
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
-  (animation/swap-state! animation/start :graph 5000)
-  #_(prn '(animation/phase! :graph) (animation/phase! :graph))
-  #_(prn @animation/state-atom) ;; TODO: remove me
-
   (when (and (= (:type event) :key-pressed)
              (= :meta (:key event)))
     (swap! state-atom assoc :meta-down? true))
   (when (and (= (:type event) :key-released)
              (= :meta (:key event)))
     (swap! state-atom assoc :meta-down? false)))
+
+(declare anchored-zoom zoom-factor)
 
 (defn spring-view-mouse-event-handler [state-atom _node event]
   (if (and (= :mouse-wheel-rotated
@@ -295,76 +294,443 @@
                   (:handling-phase event))
                (= :on-target
                   (:handling-phase event))))
-    (do (swap! state-atom update :scale (fn [scale]
-                                          (+ scale (if (neg? (:wheel-rotation event))
-                                                     -0.01
-                                                     0.01))))
-        :stop)
+    (let [{:keys [scale positions-array node-count canvas-width canvas-height
+                  scroll-state-atom]} @state-atom
+          scroll @scroll-state-atom
+          zoom-multiplier (if (neg? (:wheel-rotation event))
+                            (/ 1.0 zoom-factor)
+                            zoom-factor)
+          [new-scale new-scroll-x new-scroll-y]
+          (anchored-zoom scale zoom-multiplier (:x event) (:y event)
+                         (:x scroll) (:y scroll)
+                         canvas-width canvas-height positions-array node-count)]
+      (swap! scroll-state-atom assoc :x new-scroll-x :y new-scroll-y)
+      (swap! state-atom assoc :scale new-scale)
+      :stop)
     event))
 
-(defn render-graph [layout buffered-image _graphics _original-node]
-  #_(prn '(animation/phase! :graph) (animation/phase! :graph)) ;; TODO: remove me
+;;; ---------------------------------------------------------------------------
+;;; Native spring animation
+;;; ---------------------------------------------------------------------------
 
-  (visuals/image (let [graphics (buffered-image/get-graphics buffered-image)]
-                   (graphics-path/draw graphics
-                                       [1.0 1.0 1.0]
-                                       5
-                                       [{:x 0 :y 0}
-                                        {:x (+ 50 (* 200 (animation/phase! :graph)))
+(def ^:private graph-canvas-width 1000)
+(def ^:private graph-canvas-height 1000)
+(def ^:private graph-content-width 20000)
+(def ^:private graph-content-height 20000)
+(def ^:private graph-content-offset-x (/ (- graph-content-width graph-canvas-width) 2.0))
+(def ^:private graph-content-offset-y (/ (- graph-content-height graph-canvas-height) 2.0))
+(def ^:private zoom-factor 1.1)
+(def ^:private minimum-zoom 0.1)
+(def ^:private maximum-zoom 10.0)
+(def ^:private graph-padding 60.0)
+(def ^:private graph-node-distance 50)
+(def ^:private simulation-total-iterations 2000)
+(def ^:private simulation-chunk-size 25)
+(def ^:private simulation-front-buffer-count 3)
+(def ^:private animation-wake-up-milliseconds 16)
+(def ^:private settled-chunk-count 3)
+(def ^:private edge-color (Color. 140 140 155))
+(def ^:private node-color (Color. 80 150 255))
+(def ^:private selected-node-color (Color. 255 210 80))
 
-                                         #_(* (mod (/ (System/currentTimeMillis)
-                                                      1000)
-                                                   2)
-                                              500)
-                                         :y 200}])
-                   buffered-image)))
+(defn- element-count
+  [node-count]
+  (* 2 (long node-count)))
+
+(defn- copy-positions!
+  [^MemorySegment source ^MemorySegment target node-count]
+  (MemorySegment/copy source 0 target 0 (* 2 (long node-count) 4)))
+
+(defn- copy-positions-to-array!
+  [^MemorySegment source ^floats target node-count]
+  (MemorySegment/copy source ValueLayout/JAVA_FLOAT 0 target 0
+                      (int (element-count node-count))))
+
+(defn- max-segment-delta
+  [^MemorySegment first-segment ^MemorySegment second-segment node-count]
+  (loop [element-index 0
+         maximum-delta 0.0]
+    (if (< element-index (long (element-count node-count)))
+      (recur (inc element-index)
+             (max maximum-delta
+                  (Math/abs (- (double (.getAtIndex first-segment ValueLayout/JAVA_FLOAT element-index))
+                               (double (.getAtIndex second-segment ValueLayout/JAVA_FLOAT element-index))))))
+      maximum-delta)))
+
+(defn- array-bounds
+  "Returns [min-x min-y max-x max-y] for an interleaved [x y ...] float array."
+  [^floats positions node-count]
+  (if (zero? (long node-count))
+    [0.0 0.0 0.0 0.0]
+    (let [first-x (double (aget positions 0))
+          first-y (double (aget positions 1))]
+      (loop [node-index 1
+             minimum-x first-x
+             minimum-y first-y
+             maximum-x first-x
+             maximum-y first-y]
+        (if (< node-index (long node-count))
+          (let [x (double (aget positions (int (* 2 node-index))))
+                y (double (aget positions (int (inc (* 2 node-index)))))]
+            (recur (inc node-index)
+                   (min minimum-x x)
+                   (min minimum-y y)
+                   (max maximum-x x)
+                   (max maximum-y y)))
+          [minimum-x minimum-y maximum-x maximum-y])))))
+
+(deftest test-array-bounds
+  (is (= [0.0 0.0 10.0 10.0]
+         (array-bounds (float-array [0.0 0.0 10.0 10.0]) 2)))
+  (is (= [0.0 0.0 0.0 0.0]
+         (array-bounds (float-array 0) 0))))
+
+(defn- fit-transform
+  "Returns [scale translate-x translate-y] mapping world coordinates to
+  pixel coordinates with y pointing down, fitting the positions into the
+  canvas."
+  [width height positions node-count zoom]
+  (let [[minimum-x minimum-y maximum-x maximum-y] (array-bounds positions node-count)
+        span-x (max 1.0 (- maximum-x minimum-x))
+        span-y (max 1.0 (- maximum-y minimum-y))
+        available-width (max 1.0 (- (double width) (* 2.0 graph-padding)))
+        available-height (max 1.0 (- (double height) (* 2.0 graph-padding)))
+        fit-scale (min (/ available-width span-x)
+                       (/ available-height span-y))
+        scale (* fit-scale (double zoom))
+        center-x (/ (+ minimum-x maximum-x) 2.0)
+        center-y (/ (+ minimum-y maximum-y) 2.0)]
+    [scale
+     (- (/ (double width) 2.0) (* center-x scale))
+     (+ (/ (double height) 2.0) (* center-y scale))]))
+
+(deftest test-fit-transform
+  (testing "centers the positions in the canvas and flips y"
+    (let [positions (float-array [0.0 0.0 10.0 10.0])
+          [scale translate-x translate-y] (fit-transform 200 100 positions 2 1.0)]
+      (is (pos? scale))
+      (is (< (Math/abs (- (+ translate-x (* 5.0 scale)) 100.0)) 1.0e-6))
+      (is (< (Math/abs (- (- translate-y (* 5.0 scale)) 50.0)) 1.0e-6)))))
+
+(defn- clamp-zoom
+  [zoom]
+  (max minimum-zoom (min maximum-zoom zoom)))
+
+(defn- anchored-zoom
+  [old-scale zoom-multiplier mouse-x mouse-y scroll-x scroll-y
+   canvas-width canvas-height positions node-count]
+  (let [new-scale (clamp-zoom (* old-scale zoom-multiplier))]
+    (if (nil? positions)
+      [new-scale scroll-x scroll-y]
+      (let [[old-fit old-translate-x old-translate-y]
+            (fit-transform canvas-width canvas-height positions node-count old-scale)
+            content-x (- (double mouse-x) (double scroll-x))
+            content-y (- (double mouse-y) (double scroll-y))
+            world-x (/ (- content-x (+ graph-content-offset-x old-translate-x)) old-fit)
+            world-y (/ (- (+ graph-content-offset-y old-translate-y) content-y) old-fit)
+            [new-fit new-translate-x new-translate-y]
+            (fit-transform canvas-width canvas-height positions node-count new-scale)
+            new-content-x (+ graph-content-offset-x new-translate-x (* world-x new-fit))
+            new-content-y (- (+ graph-content-offset-y new-translate-y) (* world-y new-fit))]
+        [new-scale
+         (- (double mouse-x) new-content-x)
+         (- (double mouse-y) new-content-y)]))))
+
+(deftest test-anchored-zoom
+  (testing "keeps the world point under the mouse in place"
+    (let [positions (float-array [0.0 0.0 10.0 10.0])
+          node-count 2
+          old-scale 1.0
+          mouse-x 700.0
+          mouse-y 320.0
+          scroll-x -9000.0
+          scroll-y -9200.0
+          [new-scale new-scroll-x new-scroll-y]
+          (anchored-zoom old-scale 2.0 mouse-x mouse-y scroll-x scroll-y
+                         1000 1000 positions node-count)
+          [old-fit old-translate-x old-translate-y]
+          (fit-transform 1000 1000 positions node-count old-scale)
+          content-x (- mouse-x scroll-x)
+          content-y (- mouse-y scroll-y)
+          world-x (/ (- content-x (+ graph-content-offset-x old-translate-x)) old-fit)
+          world-y (/ (- (+ graph-content-offset-y old-translate-y) content-y) old-fit)
+          [new-fit new-translate-x new-translate-y]
+          (fit-transform 1000 1000 positions node-count new-scale)
+          new-content-x (+ graph-content-offset-x new-translate-x (* world-x new-fit))
+          new-content-y (- (+ graph-content-offset-y new-translate-y) (* world-y new-fit))]
+      (is (< (Math/abs (- mouse-x (+ new-content-x new-scroll-x))) 1.0e-6))
+      (is (< (Math/abs (- mouse-y (+ new-content-y new-scroll-y))) 1.0e-6))
+      (is (= 2.0 new-scale)))))
+
+(defn- draw-arrow!
+  [^Path2D$Double line-path ^Path2D$Double head-path x1 y1 x2 y2]
+  (let [delta-x (- x2 x1)
+        delta-y (- y2 y1)
+        distance (Math/hypot delta-x delta-y)]
+    (when (> distance 1.0e-6)
+      (let [unit-x (/ delta-x distance)
+            unit-y (/ delta-y distance)
+            head-length (min 14.0 (* 0.3 distance))
+            head-width (* 0.5 head-length)
+            base-x (- x2 (* head-length unit-x))
+            base-y (- y2 (* head-length unit-y))
+            perpendicular-x (- unit-y)
+            perpendicular-y unit-x]
+        (.moveTo line-path x1 y1)
+        (.lineTo line-path x2 y2)
+        (.moveTo head-path x2 y2)
+        (.lineTo head-path (+ base-x (* head-width perpendicular-x))
+                 (+ base-y (* head-width perpendicular-y)))
+        (.lineTo head-path (- base-x (* head-width perpendicular-x))
+                 (- base-y (* head-width perpendicular-y)))
+        (.closePath head-path)))))
+
+(defn- draw-graph!
+  [state-atom graphics width height _version zoom]
+  (let [{:keys [node-count edges position-array positions-array front-segments front-index selected-index
+                canvas-width canvas-height]
+         :as state}
+        @state-atom
+        ^floats positions (or positions-array position-array)]
+    (when-not positions-array
+      (locking (:position-lock state)
+        (copy-positions-to-array! (nth front-segments front-index) position-array node-count)))
+    (when (pos? (long node-count))
+      (let [[fit-scale fit-translate-x fit-translate-y] (fit-transform canvas-width canvas-height
+                                                                       positions node-count zoom)
+            scale fit-scale
+            translate-x (+ graph-content-offset-x fit-translate-x)
+            translate-y (+ graph-content-offset-y fit-translate-y)
+            line-path (Path2D$Double.)
+            head-path (Path2D$Double.)
+            node-shape (Ellipse2D$Double.)
+            screen-x (fn [x] (+ (double translate-x) (* (double x) (double scale))))
+            screen-y (fn [y] (- (double translate-y) (* (double y) (double scale))))]
+
+        (doseq [[from-index to-index] edges]
+          (draw-arrow! line-path head-path
+                       (screen-x (aget positions (int (* 2 from-index))))
+                       (screen-y (aget positions (int (inc (* 2 from-index)))))
+                       (screen-x (aget positions (int (* 2 to-index))))
+                       (screen-y (aget positions (int (inc (* 2 to-index)))))))
+        (let [old-clip (.getClip graphics)]
+          (try
+            (.clipRect graphics 0 0 (int width) (int height))
+            (.setRenderingHint graphics RenderingHints/KEY_ANTIALIASING RenderingHints/VALUE_ANTIALIAS_ON)
+            (.setColor graphics edge-color)
+            (.setStroke graphics (BasicStroke. 1.5))
+            (.draw graphics line-path)
+            (.fill graphics head-path)
+            (let [node-radius 5.0
+                  node-diameter 10.0]
+              (.setColor graphics node-color)
+              (dotimes [node-index node-count]
+                (let [x (screen-x (aget positions (int (* 2 node-index))))
+                      y (screen-y (aget positions (int (inc (* 2 node-index)))))]
+                  (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
+                  (.fill graphics node-shape)))
+              (when (and selected-index (< (long selected-index) (long node-count)))
+                (.setColor graphics selected-node-color)
+                (let [x (screen-x (aget positions (int (* 2 selected-index))))
+                      y (screen-y (aget positions (int (inc (* 2 selected-index)))))]
+                  (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
+                  (.fill graphics node-shape))))
+            (finally
+              (.setClip graphics old-clip))))))))
+
+(declare create-label-node)
+
+(defn- start-simulation!
+  [layout state-atom node-distance total-iterations chunk-size settle-threshold]
+  (let [^MemorySegment positions (:positions layout)
+        node-count (long (:node-count layout))]
+    (doto (Thread.
+           (fn []
+             (try
+               (loop [iteration 0
+                      small-delta-count 0]
+                 (if (or (>= iteration (long total-iterations))
+                         (>= small-delta-count settled-chunk-count))
+                   (let [positions-array (float-array (int (element-count node-count)))
+                         state @state-atom
+                         vars (:vars state)
+                         label-nodes (mapv (fn [node-index var]
+                                             (create-label-node state-atom var node-index
+                                                                [1.0 1.0 1.0]))
+                                           (range (count vars))
+                                           vars)
+                         selected-label-nodes (mapv (fn [node-index var]
+                                                      (create-label-node state-atom var node-index
+                                                                         [1.0 0.82 0.3]))
+                                                    (range (count vars))
+                                                    vars)]
+                     (copy-positions-to-array! positions positions-array node-count)
+                     (swap! state-atom
+                            (fn [state]
+                              (-> state
+                                  (assoc :settled? true
+                                         :positions-array positions-array
+                                         :label-nodes label-nodes
+                                         :selected-label-nodes selected-label-nodes)
+                                  (update :version inc)))))
+                   (let [steps (long (min chunk-size (- total-iterations iteration)))]
+                     (clodin-spring-layout/run-simulation-chunk! layout node-distance
+                                                                 iteration total-iterations
+                                                                 steps)
+                     (let [iteration-after (+ iteration steps)
+                           state @state-atom
+                           previous-index (long (:front-index state))
+                           target-index (long (mod (inc previous-index)
+                                                   (count (:front-segments state))))
+                           target-segment (nth (:front-segments state) target-index)
+                           previous-segment (nth (:front-segments state) previous-index)]
+                       (locking (:position-lock state)
+                         (copy-positions! positions target-segment node-count))
+                       (let [delta (max-segment-delta previous-segment target-segment node-count)]
+                         (swap! state-atom
+                                (fn [state]
+                                  (-> state
+                                      (assoc :front-index target-index)
+                                      (update :version inc))))
+                         (recur iteration-after
+                                (if (< delta settle-threshold)
+                                  (inc small-delta-count)
+                                  0)))))))
+               (catch Throwable throwable
+                 (println "spring layout simulation failed:" throwable)
+                 (swap! state-atom assoc :settled? true :simulation-error throwable)))))
+      (.setDaemon true)
+      (.start))))
+
+(defn- label-mouse-event-handler
+  [state-atom var node-index _node event]
+  (when (= :mouse-clicked (:type event))
+    (swap! state-atom
+           (fn [state]
+             (-> state
+                 (assoc :selected-index node-index
+                        :selected-var var)
+                 (update :version inc)))))
+  event)
+
+(defn- create-label-node
+  [state-atom var node-index color]
+  (assoc (spring-graph-text (str (last var)) {:color color})
+         :mouse-event-handler (fn [node event]
+                                (label-mouse-event-handler state-atom var node-index node event))
+         :can-gain-focus? true))
+
+(defn- label-layer-make-layout
+  [node]
+  (update node :children
+          (fn [children]
+            (mapv (fn [child [x y]]
+                    (placing/place-child child x y (:width child) (:height child)))
+                  children
+                  (:placements node)))))
+
+(defn- graph-content
+  [state-atom]
+  (let [{:keys [settled? positions-array node-count version scale
+                canvas-width canvas-height selected-index
+                label-nodes selected-label-nodes]} @state-atom
+        ^floats positions positions-array
+        graph-node {:type :dependency-graph
+                    :cache-image? false
+                    :width graph-content-width
+                    :height graph-content-height
+                    :draw-function (fn [graphics width height node-version node-scale]
+                                     (draw-graph! state-atom graphics width height node-version node-scale))
+                    :image-function-parameter-keys [:width :height :version :scale]
+                    :version version
+                    :scale scale
+                    :can-gain-focus? true
+                    :mouse-event-handler (fn [_node event] event)}]
+    (if (and settled? positions-array label-nodes)
+      (let [[label-scale translate-x translate-y] (fit-transform canvas-width canvas-height
+                                                                 positions-array node-count scale)
+            translate-x (+ translate-x graph-content-offset-x)
+            translate-y (+ translate-y graph-content-offset-y)
+            placements (mapv (fn [node-index]
+                               (let [x (+ (double translate-x)
+                                          (* (double (aget positions (int (* 2 node-index))))
+                                             (double label-scale)))
+                                     y (- (double translate-y)
+                                          (* (double (aget positions (int (inc (* 2 node-index)))))
+                                             (double label-scale)))]
+                                 [(+ x 6.0) (- y 10.0)]))
+                             (range node-count))
+            children (if (and (some? selected-index)
+                              selected-label-nodes
+                              (< (long selected-index) (long node-count)))
+                       (assoc label-nodes selected-index
+                              (nth selected-label-nodes selected-index))
+                       label-nodes)
+            label-layer {:type :label-layer
+                         :cache-image? false
+                         :width graph-content-width
+                         :height graph-content-height
+                         :children children
+                         :placements placements
+                         :make-layout label-layer-make-layout}]
+        (assoc (layouts/superimpose graph-node label-layer)
+               :cache-image? false))
+      graph-node)))
+
+(defn- spring-scene
+  [state-atom]
+  {:type :spring-view
+   :cache-image? false
+   :children [[ui/scroll-pane (graph-content state-atom)
+               (:scroll-state-atom @state-atom)]]
+   :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
+   :can-gain-focus? true
+   :mouse-event-handler [spring-view-mouse-event-handler state-atom]})
 
 (defn spring-view [dependency-graph]
-  (let [layout (spring-layout/layout-dependency-graph dependency-graph
-                                                      {:node-distance 50
-                                                       :iterations 1000})
-        state-atom (dependable-atom/atom {:scale 2.0
-                                          :meta-down? false
-                                          :buffered-image (buffered-image/create 500
-                                                                                 500)})]
-    (fn [dependency-graph]
-      (animation/swap-state! animation/set-wake-up 100)
-      (let [state @state-atom]
-        (animation/time!)
-        {:type :spring-view
-         :children [[ui/scroll-pane #_(spring-graph-text (str (animation/time!)))
-
-                     {:type :spring-superimpose
-                      :node #_(spring-graph-text (str (animation/time!)))
-                      {:render [render-graph layout (:buffered-image state)]}
-                      #_(layouts/superimpose (concat #_[(visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
-                                                        #_(assoc :width 500
-                                                                 :height 500)]
-                                                     (for [[var coordinates] layout]
-                                                       {:node [spring-graph-text (second var)]
-                                                        ;; (visuals/rectangle-2 :fill-color [1.0 0.1 1.0 1.0])
-                                                        ;; :width 20
-                                                        ;; ;;:height 20
-                                                        :x (* (:scale state) (:x coordinates))
-                                                        :y (* (:scale state) (:y coordinates))})
-                                                     (for [{:keys [dependent dependency]} dependency-graph]
-                                                       (let [dependent-position (scale-coordinates (:scale state)
-                                                                                                   (get layout dependent))
-                                                             dependency-position (scale-coordinates (:scale state)
-                                                                                                    (get layout dependency))
-                                                             arrow-origin (line-origin dependent-position
-                                                                                       dependency-position)]
-                                                         (merge (arrow (translate-to-origin arrow-origin
-                                                                                            dependency-position)
-                                                                       (translate-to-origin arrow-origin
-                                                                                            dependent-position))
-                                                                arrow-origin)))))
-                      ;; :x 1500
-                      ;; :y 300
-                      }]]
-         :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
-         :can-gain-focus? true
-         :mouse-event-handler [spring-view-mouse-event-handler state-atom]}))))
+  (let [{:keys [vars layout edges]} (clodin-spring-layout/graph-layout dependency-graph
+                                                                       {:node-distance graph-node-distance})
+        node-count (long (:node-count layout))
+        front-segments (mapv (fn [_]
+                               (.allocate ^Arena (:arena layout)
+                                          (max 1 (* 2 node-count 4))))
+                             (range simulation-front-buffer-count))
+        state-atom (dependable-atom/atom
+                    {:front-segments front-segments
+                     :front-index 0
+                     :position-array (float-array (int (element-count node-count)))
+                     :positions-array nil
+                     :version 0
+                     :settled? false
+                     :vars vars
+                     :edges edges
+                     :node-count node-count
+                     :scale 1.0
+                     :meta-down? false
+                     :selected-index nil
+                     :selected-var nil
+                     :scroll-state-atom (dependable-atom/atom {:x (- graph-content-offset-x)
+                                                               :y (- graph-content-offset-y)})
+                     :canvas-width graph-canvas-width
+                     :canvas-height graph-canvas-height
+                     :label-nodes nil
+                     :selected-label-nodes nil
+                     :position-lock (Object.)})]
+    (copy-positions! (:positions layout) (nth front-segments 0) node-count)
+    (if (pos? node-count)
+      (start-simulation! layout state-atom graph-node-distance
+                         simulation-total-iterations simulation-chunk-size
+                         (max 0.01 (* 0.001 graph-node-distance)))
+      (swap! state-atom assoc
+             :settled? true
+             :positions-array (float-array 0)))
+    (with-meta
+      (fn [_dependency-graph]
+        (let [{:keys [settled?]} @state-atom]
+          (when-not settled?
+            (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
+          (spring-scene state-atom)))
+      {::state-atom state-atom})))
 
 (defn analyze! []
   (def clj-kondo-analysis (clojure-scope/clj-kondo-analysis "src"
@@ -386,8 +752,7 @@
 
 (defn spring-view-demo []
   (analyze!)
-  (animation/swap-state! animation/start :graph 5000)
-  [spring-view (:dependency-graph analysis)])
+  [spring-view (:dependency-graph core-analysis)])
 
 #_(application/def-start tagging-view-demo)
 (application/def-start spring-view-demo)

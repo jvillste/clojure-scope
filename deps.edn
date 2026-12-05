@@ -10,5 +10,6 @@
         logga/logga {:local/root "../logga"}}
 
  :aliases {:run {:main-opts ["-m" "clojure-scope.core"]}
+           :render {:main-opts ["-m" "clojure-scope.render"]}
            :test {:extra-paths ["test"]
                   :main-opts ["-m" "clojure-scope.test-runner"]}}}

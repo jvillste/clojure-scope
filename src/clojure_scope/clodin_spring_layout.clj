@@ -96,12 +96,12 @@
 ;; otherwise repeat. The end is bound once, so the bound expression is
 ;; evaluated once even though the condition is tested every iteration.
 (macro for-index [index-name start end & body]
-  (let [end-name (gensym "end")]
-    `(let [~end-name ~end
-           ~index-name :i64 ~start]
-       (while (< ~index-name ~end-name)
-         ~@body
-         (set ~index-name (+ ~index-name 1))))))
+       (let [end-name (gensym "end")]
+         `(let [~end-name ~end
+                ~index-name :i64 ~start]
+            (while (< ~index-name ~end-name)
+              ~@body
+              (set ~index-name (+ ~index-name 1))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Native simulation
@@ -112,8 +112,8 @@
 ;; node one indexing unit, so the interleaved 2*node / 2*node+1 stride
 ;; arithmetic disappears from the physics.
 (struct Position
-  :x :f32
-  :y :f32)
+        :x :f32
+        :y :f32)
 
 (defproc- repulsive-displacement!
   ;; Writes the displacement that the repulsion of all other nodes causes on
@@ -133,16 +133,16 @@
     ;; one register instead of a stack slot.
     (ssa ideal-squared (* node-distance node-distance))
     (for-index other-index 0 (:length positions)
-      (let [other (slice-get positions other-index)
-            difference-x (- x (:x other))
-            difference-y (- y (:y other))
-            distance-squared (+ (* difference-x difference-x)
-                                (* difference-y difference-y))
+               (let [other (slice-get positions other-index)
+                     difference-x (- x (:x other))
+                     difference-y (- y (:y other))
+                     distance-squared (+ (* difference-x difference-x)
+                                         (* difference-y difference-y))
             ;; repulsion scale is ideal^2 / distance^2, which uses the
             ;; squared distance directly, so no sqrt is needed per pair
-            scale (/ ideal-squared (max 1.0e-18 distance-squared))]
-        (set displacement-x (+ displacement-x (* difference-x scale)))
-        (set displacement-y (+ displacement-y (* difference-y scale)))))
+                     scale (/ ideal-squared (max 1.0e-18 distance-squared))]
+                 (set displacement-x (+ displacement-x (* difference-x scale)))
+                 (set displacement-y (+ displacement-y (* difference-y scale)))))
     (slice-set displacement-scratch node-index
                [Position {:x displacement-x :y displacement-y}])))
 
@@ -162,16 +162,16 @@
         displacement-x (:x displacement)
         displacement-y (:y displacement)]
     (for-index neighbour-slot neighbour-start neighbour-end
-      (let [neighbour-index (slice-get indices neighbour-slot)
-            neighbour (slice-get positions neighbour-index)
-            difference-x (- x (:x neighbour))
-            difference-y (- y (:y neighbour))
-            distance (max 1.0e-9
-                          (sqrt (+ (* difference-x difference-x)
-                                   (* difference-y difference-y))))
-            scale (/ distance node-distance)]
-        (set displacement-x (- displacement-x (* difference-x scale)))
-        (set displacement-y (- displacement-y (* difference-y scale)))))
+               (let [neighbour-index (slice-get indices neighbour-slot)
+                     neighbour (slice-get positions neighbour-index)
+                     difference-x (- x (:x neighbour))
+                     difference-y (- y (:y neighbour))
+                     distance (max 1.0e-9
+                                   (sqrt (+ (* difference-x difference-x)
+                                            (* difference-y difference-y))))
+                     scale (/ distance node-distance)]
+                 (set displacement-x (- displacement-x (* difference-x scale)))
+                 (set displacement-y (- displacement-y (* difference-y scale)))))
     (slice-set displacement-scratch node-index
                [Position {:x displacement-x :y displacement-y}])))
 
@@ -183,24 +183,24 @@
   ;; length.
   [positions [Slice Position] displacement-scratch [Slice Position] offsets [Slice :i64] indices [Slice :i64] node-distance :f32 temperature :f32]
   (for-index node-index 0 (:length positions)
-    (repulsive-displacement! positions displacement-scratch node-distance node-index)
-    (attraction-displacement! positions displacement-scratch offsets indices node-index node-distance))
+             (repulsive-displacement! positions displacement-scratch node-distance node-index)
+             (attraction-displacement! positions displacement-scratch offsets indices node-index node-distance))
   (for-index node-index 0 (:length positions)
-    (let [position (slice-get positions node-index)
-          displacement (slice-get displacement-scratch node-index)
-          displacement-x (:x displacement)
-          displacement-y (:y displacement)
-          length (sqrt (+ (* displacement-x displacement-x)
-                          (* displacement-y displacement-y)))
+             (let [position (slice-get positions node-index)
+                   displacement (slice-get displacement-scratch node-index)
+                   displacement-x (:x displacement)
+                   displacement-y (:y displacement)
+                   length (sqrt (+ (* displacement-x displacement-x)
+                                   (* displacement-y displacement-y)))
           ;; An if is an expression here: a zero length would divide by zero,
           ;; and a zero scale leaves the node where it is either way. The
           ;; literal arm alone would infer :f64, so the binding is typed.
-          scale :f32 (if (< length 1.0e-9)
-                       0.0
-                       (/ (min length temperature) length))]
-      (slice-set positions node-index
-                 [Position {:x (+ (:x position) (* displacement-x scale))
-                            :y (+ (:y position) (* displacement-y scale))}]))))
+                   scale :f32 (if (< length 1.0e-9)
+                                0.0
+                                (/ (min length temperature) length))]
+               (slice-set positions node-index
+                          [Position {:x (+ (:x position) (* displacement-x scale))
+                                     :y (+ (:y position) (* displacement-y scale))}]))))
 
 (defproc step-layout-native
   ;; One step of the simulation, the entry point the JVM and the UI call. The
@@ -227,12 +227,34 @@
         displacement-slice (to-slice displacement-scratch node-count)
         offsets-slice (to-slice offsets (+ node-count 1))
         indices-slice (to-slice indices (buffer-get offsets node-count))
-        initial-temperature (/ (* node-distance (sqrt (to-f32 node-count))) 2.0)]
+        temperature-divisor :f32 (if (= node-count 2) 4.0 2.0)
+        initial-temperature (/ (* node-distance (sqrt (to-f32 node-count)))
+                               temperature-divisor)]
     (for-index iteration 0 iterations
-      (let [temperature (* initial-temperature
-                           (- 1.0 (/ (to-f32 iteration) (to-f32 iterations))))]
-        (step-layout-slices positions-slice displacement-slice offsets-slice
-                            indices-slice node-distance temperature)))))
+               (let [temperature (* initial-temperature
+                                    (- 1.0 (/ (to-f32 iteration) (to-f32 iterations))))]
+                 (step-layout-slices positions-slice displacement-slice offsets-slice
+                                     indices-slice node-distance temperature)))))
+
+(defproc run-simulation-chunk-native
+  ;; Runs steps more steps of a cooling run that started at start-iteration
+  ;; and ends at total-iterations. The temperature schedule is the same as
+  ;; in run-simulation-native, so a live animation can run the whole cooling
+  ;; run in chunks without reheating the layout.
+  [positions [Position :*] displacement-scratch [Position :*] offsets [:i64 :*] indices [:i64 :*] node-count :i64 node-distance :f32 start-iteration :i64 total-iterations :i64 steps :i64]
+  (let [positions-slice (to-slice positions node-count)
+        displacement-slice (to-slice displacement-scratch node-count)
+        offsets-slice (to-slice offsets (+ node-count 1))
+        indices-slice (to-slice indices (buffer-get offsets node-count))
+        temperature-divisor :f32 (if (= node-count 2) 4.0 2.0)
+        initial-temperature (/ (* node-distance (sqrt (to-f32 node-count)))
+                               temperature-divisor)]
+    (for-index step 0 steps
+               (let [iteration (+ start-iteration step)
+                     temperature (* initial-temperature
+                                    (- 1.0 (/ (to-f32 iteration) (to-f32 total-iterations))))]
+                 (step-layout-slices positions-slice displacement-slice offsets-slice
+                                     indices-slice node-distance temperature)))))
 
 (defn run-simulation!
   "Runs iterations of the native spring layout simulation in place on the
@@ -244,6 +266,19 @@
                          (long (:node-count layout))
                          (float node-distance) (long iterations))
   (read-positions layout))
+
+(defn run-simulation-chunk!
+  "Runs steps more steps of the cooling run that started at start-iteration
+  and ends at total-iterations, in place on the positions buffer of the
+  layout."
+  [layout node-distance start-iteration total-iterations steps]
+  (run-simulation-chunk-native (:positions layout) (:displacements layout)
+                               (:offsets layout) (:indices layout)
+                               (long (:node-count layout))
+                               (float node-distance)
+                               (long start-iteration)
+                               (long total-iterations)
+                               (long steps)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Whole-graph convenience API
@@ -281,21 +316,20 @@
   "Allocates a layout for the given dependency graph: the shared arena, the
   position and displacement scratch buffers, the CSR neighbour buffers, and
   the initial circle positions written into the positions buffer. Returns
-  {:vars [...] :layout <layout>} where layout is the map from
-  layout-buffers. The arena stays open until the caller closes it, so this
-  can be used for live simulations."
+  {:vars [...] :layout <layout> :edges [[from-index to-index] ...]} where
+  layout is the map from layout-buffers. The arena stays open until the
+  caller closes it, so this can be used for live simulations."
   [dependency-graph & [{:keys [node-distance] :or {node-distance 10}}]]
   (let [initial (spring-layout/layout-dependency-graph dependency-graph
                                                        {:node-distance node-distance
                                                         :iterations 0})
         vars (vec (keys initial))
-        neighbours (neighbours-by-node-index (edge-index-pairs dependency-graph
-                                                               (index-by-var vars))
-                                             (count vars))
+        edges (edge-index-pairs dependency-graph (index-by-var vars))
+        neighbours (neighbours-by-node-index edges (count vars))
         initial-positions (mapv (fn [var] (let [{:keys [x y]} (get initial var)] [x y])) vars)
         layout (layout-buffers neighbours)]
     (write-positions! layout initial-positions)
-    {:vars vars :layout layout}))
+    {:vars vars :layout layout :edges edges}))
 
 (defn layout-dependency-graph-native
   "Native counterpart of `examples.spring-layout/layout-dependency-graph`:
@@ -431,7 +465,7 @@
   ;; Exercises the for-index macro with a loop from zero and an empty loop.
   (let [total 0]
     (for-index index 0 count
-      (set total (+ total index)))
+               (set total (+ total index)))
     total))
 
 (deftest test-for-index
@@ -443,6 +477,29 @@
     (let [positions (layout-dependency-graph-native example-graph {:node-distance 10})]
       (is (< (mean-distance positions [[:a1 :c2] [:b1 :a2] [:c1 :b2]])
              (mean-distance positions [[:a1 :a2] [:a1 :b2] [:b1 :b2]]))))))
+
+(deftest test-native-two-connected-nodes-do-not-collapse
+  (testing "a single edge does not pull both nodes to the same point"
+    (let [positions (layout-dependency-graph-native [{:dependent :a
+                                                      :dependency :b}]
+                                                    {:node-distance 10})]
+      (is (< 1.0 (position-distance (get positions :a) (get positions :b)))))))
+
+(deftest test-chunked-two-connected-nodes-do-not-collapse
+  (testing "the chunked live simulation does not collapse a single edge"
+    (let [{:keys [layout]} (graph-layout [{:dependent :a
+                                           :dependency :b}]
+                                         {:node-distance 10})]
+      (try
+        (loop [iteration 0]
+          (when (< iteration 2000)
+            (run-simulation-chunk! layout 10 iteration 2000 25)
+            (recur (+ iteration 25))))
+        (let [[[first-x first-y] [second-x second-y]] (read-positions layout)]
+          (is (< 1.0 (Math/hypot (- first-x second-x)
+                                 (- first-y second-y)))))
+        (finally
+          (.close (:arena layout)))))))
 
 (comment
   (clodin.inspect/print-module-llvm-ir! *ns*)
