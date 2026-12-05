@@ -322,6 +322,50 @@
 (def ^:private zoom-factor 1.1)
 (def ^:private minimum-zoom 0.1)
 (def ^:private maximum-zoom 10.0)
+
+(def ^:private view-cull-margin
+  120.0)
+
+(defn- point-in-view?
+  [x y scroll-x scroll-y viewport-width viewport-height margin]
+  (let [window-x (+ x scroll-x)
+        window-y (+ y scroll-y)]
+    (and (<= (- margin) window-x (+ viewport-width margin))
+         (<= (- margin) window-y (+ viewport-height margin)))))
+
+(defn- segment-in-view?
+  [x1 y1 x2 y2 scroll-x scroll-y viewport-width viewport-height margin]
+  (let [window-x1 (+ x1 scroll-x)
+        window-x2 (+ x2 scroll-x)
+        window-y1 (+ y1 scroll-y)
+        window-y2 (+ y2 scroll-y)]
+    (and (<= (min window-x1 window-x2) (+ viewport-width margin))
+         (>= (max window-x1 window-x2) (- margin))
+         (<= (min window-y1 window-y2) (+ viewport-height margin))
+         (>= (max window-y1 window-y2) (- margin)))))
+
+(deftest test-point-in-view?
+  (is (point-in-view? 9600 9600 -9500 -9500 1000 1000 120))
+  (is (not (point-in-view? 20000 500 -9500 -9500 1000 1000 120))))
+
+(deftest test-segment-in-view?
+  (is (segment-in-view? 9000 9500 11000 9500 -9500 -9500 1000 1000 120))
+  (is (not (segment-in-view? 20000 500 21000 500 -9500 -9500 1000 1000 120))))
+
+(defn- current-viewport-size
+  [fallback-width fallback-height]
+  (if (bound? #'application/window-size-atom)
+    (let [{:keys [width height]} @application/window-size-atom]
+      [(or width fallback-width) (or height fallback-height)])
+    [fallback-width fallback-height]))
+
+(defn- centered-scroll
+  [viewport-width viewport-height]
+  {:x (- (/ (double viewport-width) 2.0)
+         (+ graph-content-offset-x (/ graph-canvas-width 2.0)))
+   :y (- (/ (double viewport-height) 2.0)
+         (+ graph-content-offset-y (/ graph-canvas-height 2.0)))})
+
 (def ^:private graph-padding 60.0)
 (def ^:private graph-node-distance 50)
 (def ^:private simulation-total-iterations 2000)
@@ -491,7 +535,9 @@
                 canvas-width canvas-height]
          :as state}
         @state-atom
-        ^floats positions (or positions-array position-array)]
+        ^floats positions (or positions-array position-array)
+        scroll @(:scroll-state-atom state)
+        [viewport-width viewport-height] (current-viewport-size canvas-width canvas-height)]
     (when-not positions-array
       (locking (:position-lock state)
         (copy-positions-to-array! (nth front-segments front-index) position-array node-count)))
@@ -508,11 +554,14 @@
             screen-y (fn [y] (- (double translate-y) (* (double y) (double scale))))]
 
         (doseq [[from-index to-index] edges]
-          (draw-arrow! line-path head-path
-                       (screen-x (aget positions (int (* 2 from-index))))
-                       (screen-y (aget positions (int (inc (* 2 from-index)))))
-                       (screen-x (aget positions (int (* 2 to-index))))
-                       (screen-y (aget positions (int (inc (* 2 to-index)))))))
+          (let [from-x (screen-x (aget positions (int (* 2 from-index))))
+                from-y (screen-y (aget positions (int (inc (* 2 from-index)))))
+                to-x (screen-x (aget positions (int (* 2 to-index))))
+                to-y (screen-y (aget positions (int (inc (* 2 to-index)))))]
+            (when (segment-in-view? from-x from-y to-x to-y
+                                    (:x scroll) (:y scroll)
+                                    viewport-width viewport-height view-cull-margin)
+              (draw-arrow! line-path head-path from-x from-y to-x to-y))))
         (let [old-clip (.getClip graphics)]
           (try
             (.clipRect graphics 0 0 (int width) (int height))
@@ -527,14 +576,18 @@
               (dotimes [node-index node-count]
                 (let [x (screen-x (aget positions (int (* 2 node-index))))
                       y (screen-y (aget positions (int (inc (* 2 node-index)))))]
-                  (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
-                  (.fill graphics node-shape)))
+                  (when (point-in-view? x y (:x scroll) (:y scroll)
+                                        viewport-width viewport-height view-cull-margin)
+                    (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
+                    (.fill graphics node-shape))))
               (when (and selected-index (< (long selected-index) (long node-count)))
-                (.setColor graphics selected-node-color)
                 (let [x (screen-x (aget positions (int (* 2 selected-index))))
                       y (screen-y (aget positions (int (inc (* 2 selected-index)))))]
-                  (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
-                  (.fill graphics node-shape))))
+                  (when (point-in-view? x y (:x scroll) (:y scroll)
+                                        viewport-width viewport-height view-cull-margin)
+                    (.setColor graphics selected-node-color)
+                    (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
+                    (.fill graphics node-shape)))))
             (finally
               (.setClip graphics old-clip))))))))
 
@@ -651,6 +704,8 @@
                                                                  positions-array node-count scale)
             translate-x (+ translate-x graph-content-offset-x)
             translate-y (+ translate-y graph-content-offset-y)
+            scroll @(:scroll-state-atom @state-atom)
+            [viewport-width viewport-height] (current-viewport-size canvas-width canvas-height)
             placements (mapv (fn [node-index]
                                (let [x (+ (double translate-x)
                                           (* (double (aget positions (int (* 2 node-index))))
@@ -660,18 +715,27 @@
                                              (double label-scale)))]
                                  [(+ x 6.0) (- y 10.0)]))
                              (range node-count))
-            children (if (and (some? selected-index)
-                              selected-label-nodes
-                              (< (long selected-index) (long node-count)))
-                       (assoc label-nodes selected-index
-                              (nth selected-label-nodes selected-index))
-                       label-nodes)
+            visible-label-indices (filter (fn [node-index]
+                                            (let [[x y] (nth placements node-index)]
+                                              (point-in-view? x y (:x scroll) (:y scroll)
+                                                              viewport-width viewport-height
+                                                              view-cull-margin)))
+                                          (range node-count))
+            children (mapv (fn [node-index]
+                             (if (and (some? selected-index)
+                                      selected-label-nodes
+                                      (= node-index selected-index))
+                               (nth selected-label-nodes node-index)
+                               (nth label-nodes node-index)))
+                           visible-label-indices)
+            visible-placements (mapv (fn [node-index] (nth placements node-index))
+                                     visible-label-indices)
             label-layer {:type :label-layer
                          :cache-image? false
                          :width graph-content-width
                          :height graph-content-height
                          :children children
-                         :placements placements
+                         :placements visible-placements
                          :make-layout label-layer-make-layout}]
         (assoc (layouts/superimpose graph-node label-layer)
                :cache-image? false))
@@ -695,6 +759,7 @@
                                (.allocate ^Arena (:arena layout)
                                           (max 1 (* 2 node-count 4))))
                              (range simulation-front-buffer-count))
+        [initial-viewport-width initial-viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
         state-atom (dependable-atom/atom
                     {:front-segments front-segments
                      :front-index 0
@@ -709,8 +774,10 @@
                      :meta-down? false
                      :selected-index nil
                      :selected-var nil
-                     :scroll-state-atom (dependable-atom/atom {:x (- graph-content-offset-x)
-                                                               :y (- graph-content-offset-y)})
+                     :scroll-state-atom (dependable-atom/atom
+                                         (centered-scroll initial-viewport-width initial-viewport-height))
+                     :last-window-width initial-viewport-width
+                     :last-window-height initial-viewport-height
                      :canvas-width graph-canvas-width
                      :canvas-height graph-canvas-height
                      :label-nodes nil
@@ -726,7 +793,19 @@
              :positions-array (float-array 0)))
     (with-meta
       (fn [_dependency-graph]
-        (let [{:keys [settled?]} @state-atom]
+        (let [{:keys [settled? last-window-width last-window-height scroll-state-atom]} @state-atom
+              [viewport-width viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)]
+          (when (and last-window-width
+                     (or (not= viewport-width last-window-width)
+                         (not= viewport-height last-window-height)))
+            (swap! scroll-state-atom
+                   (fn [scroll]
+                     (-> scroll
+                         (update :x + (/ (- (double viewport-width) (double last-window-width)) 2.0))
+                         (update :y + (/ (- (double viewport-height) (double last-window-height)) 2.0)))))
+            (swap! state-atom assoc
+                   :last-window-width viewport-width
+                   :last-window-height viewport-height))
           (when-not settled?
             (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
           (spring-scene state-atom)))
