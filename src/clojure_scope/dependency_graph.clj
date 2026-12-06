@@ -621,27 +621,13 @@
                       small-delta-count 0]
                  (if (or (>= iteration (long total-iterations))
                          (>= small-delta-count settled-chunk-count))
-                   (let [positions-array (float-array (int (element-count node-count)))
-                         state @state-atom
-                         vars (:vars state)
-                         label-nodes (mapv (fn [node-index var]
-                                             (create-label-node state-atom var node-index
-                                                                [1.0 1.0 1.0]))
-                                           (range (count vars))
-                                           vars)
-                         selected-label-nodes (mapv (fn [node-index var]
-                                                      (create-label-node state-atom var node-index
-                                                                         [1.0 0.82 0.3]))
-                                                    (range (count vars))
-                                                    vars)]
+                   (let [positions-array (float-array (int (element-count node-count)))]
                      (copy-positions-to-array! positions positions-array node-count)
                      (swap! state-atom
                             (fn [state]
                               (-> state
                                   (assoc :settled? true
-                                         :positions-array positions-array
-                                         :label-nodes label-nodes
-                                         :selected-label-nodes selected-label-nodes)
+                                         :positions-array positions-array)
                                   (update :version inc)))))
                    (let [steps (long (min chunk-size (- total-iterations iteration)))]
                      (clodin-spring-layout/run-simulation-chunk! layout node-distance
@@ -685,7 +671,8 @@
 
 (defn- create-label-node
   [state-atom var node-index color]
-  (assoc (spring-graph-text (str (last var)) {:color color})
+  (assoc (layouts/with-margins 10 0 0 10
+           (spring-graph-text (str (last var)) {:color color}))
          :mouse-event-handler (fn [node event]
                                 (label-mouse-event-handler state-atom var node-index node event))
          :can-gain-focus? true))
@@ -702,8 +689,7 @@
 (defn- graph-content
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
-                canvas-width canvas-height selected-index
-                label-nodes selected-label-nodes]} @state-atom
+                canvas-width canvas-height selected-index vars]} @state-atom
         ^floats positions positions-array
         graph-node {:type :dependency-graph
                     :cache-image? false
@@ -716,7 +702,7 @@
                     :scale scale
                     :can-gain-focus? true
                     :mouse-event-handler (fn [_node event] event)}]
-    (if (and settled? positions-array label-nodes)
+    (if (and settled? positions-array)
       (let [[label-scale translate-x translate-y] (fit-transform canvas-width canvas-height
                                                                  positions-array node-count scale)
             translate-x (+ translate-x graph-content-offset-x)
@@ -739,11 +725,12 @@
                                                               view-cull-margin)))
                                           (range node-count))
             children (mapv (fn [node-index]
-                             (if (and (some? selected-index)
-                                      selected-label-nodes
-                                      (= node-index selected-index))
-                               (nth selected-label-nodes node-index)
-                               (nth label-nodes node-index)))
+                             (create-label-node state-atom
+                                                (nth vars node-index)
+                                                node-index
+                                                (if (= node-index selected-index)
+                                                  [1.0 0.82 0.3]
+                                                  [1.0 1.0 1.0])))
                            visible-label-indices)
             visible-placements (mapv (fn [node-index] (nth placements node-index))
                                      visible-label-indices)
@@ -797,8 +784,6 @@
                      :last-window-height initial-viewport-height
                      :canvas-width graph-canvas-width
                      :canvas-height graph-canvas-height
-                     :label-nodes nil
-                     :selected-label-nodes nil
                      :position-lock (Object.)})]
     (copy-positions! (:positions layout) (nth front-segments 0) node-count)
     (if (pos? node-count)
