@@ -101,12 +101,12 @@
          :mouse-event-handler [scroll-pane-mouse-event-handler state-atom]))
 
 (defn scroll-pane
-  ([content]
+  ([_content]
    (let [state-atom (dependable-atom/atom {:x 0 :y 0})]
      (fn [content]
        (scroll-pane-view state-atom content))))
-  ([content state-atom]
-   (fn [content _state-atom]
+  ([_content _state-atom]
+   (fn [content state-atom]
      (scroll-pane-view state-atom content))))
 
 (defn root-view [analysis _source-by-var & [{:keys [initial-focused-var]}]]

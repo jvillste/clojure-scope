@@ -289,20 +289,20 @@
 (defn- wheel-zoom-multiplier
   [event]
   (let [precise (:precise-wheel-rotation event)
-        amount (- (if (and precise (not (zero? (double precise))))
-                    precise
-                    (or (:wheel-rotation event) 0.0)))]
-    (Math/pow zoom-factor (double amount))))
+        amount (if (and precise (not (zero? (double precise))))
+                 precise
+                 (or (:wheel-rotation event) 0.0))]
+    (Math/pow zoom-factor (double (- amount)))))
 
 (deftest test-wheel-zoom-multiplier
-  (is (< 1.0 (wheel-zoom-multiplier {:precise-wheel-rotation 0.5})))
-  (is (< (wheel-zoom-multiplier {:precise-wheel-rotation 0.5})
+  (is (< (wheel-zoom-multiplier {:precise-wheel-rotation 0.5}) 1.0))
+  (is (> (wheel-zoom-multiplier {:precise-wheel-rotation 0.5})
          (wheel-zoom-multiplier {:precise-wheel-rotation 1.0})))
-  (is (< (wheel-zoom-multiplier {:precise-wheel-rotation -1.0}) 1.0))
+  (is (> (wheel-zoom-multiplier {:precise-wheel-rotation -1.0}) 1.0))
   (is (= 1.0 (wheel-zoom-multiplier {:precise-wheel-rotation 0.0})))
-  (is (< 1.0 (wheel-zoom-multiplier {:precise-wheel-rotation 0.0 :wheel-rotation 1})))
+  (is (< (wheel-zoom-multiplier {:precise-wheel-rotation 0.0 :wheel-rotation 1}) 1.0))
   (is (< (Math/abs (- (wheel-zoom-multiplier {:wheel-rotation -1})
-                      (/ 1.0 zoom-factor)))
+                      zoom-factor))
          1.0e-9)))
 
 (defn spring-view-mouse-event-handler [state-atom _node event]
