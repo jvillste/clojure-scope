@@ -358,6 +358,32 @@
   (is (segment-in-view? 9000 9500 11000 9500 -9500 -9500 1000 1000 120))
   (is (not (segment-in-view? 20000 500 21000 500 -9500 -9500 1000 1000 120))))
 
+(def ^:private minimum-label-edge-length 500.0)
+
+(defn- labelled-node-indices
+  "Returns the node indices that are endpoints of at least one edge whose
+  screen length is greater than minimum-label-edge-length."
+  [edges ^floats positions scale]
+  (into #{}
+        (mapcat (fn [[from-index to-index]]
+                  (let [from-x (* (double (aget positions (int (* 2 from-index)))) scale)
+                        from-y (* (double (aget positions (int (inc (* 2 from-index))))) scale)
+                        to-x (* (double (aget positions (int (* 2 to-index)))) scale)
+                        to-y (* (double (aget positions (int (inc (* 2 to-index))))) scale)]
+                    (when (> (Math/hypot (- to-x from-x) (- to-y from-y))
+                             minimum-label-edge-length)
+                      [from-index to-index]))))
+        (or edges [])))
+
+(deftest test-labelled-node-indices
+  (let [positions (float-array [0.0 0.0 10.0 0.0 200.0 0.0])]
+    (is (= #{1 2}
+           (labelled-node-indices [[0 1] [1 2]] positions 1.0)))
+    (is (= #{}
+           (labelled-node-indices [[0 1] [1 2]] positions 0.1)))
+    (is (= #{}
+           (labelled-node-indices [] positions 1.0)))))
+
 (defn- current-viewport-size
   [fallback-width fallback-height]
   (if (bound? #'application/window-size-atom)
@@ -376,7 +402,7 @@
 (def ^:private graph-node-distance 50)
 (def ^:private simulation-total-iterations 2000)
 (def ^:private simulation-chunk-size 25)
-(def ^:private simulation-target-duration-milliseconds 4000)
+(def ^:private simulation-target-duration-milliseconds 1000)
 (def ^:private simulation-front-buffer-count 3)
 (def ^:private animation-wake-up-milliseconds 16)
 (def ^:private settled-chunk-count 3)
@@ -577,8 +603,8 @@
             (.setStroke graphics (BasicStroke. 1.5))
             (.draw graphics line-path)
             (.fill graphics head-path)
-            (let [node-radius 5.0
-                  node-diameter 10.0]
+            (let [node-diameter 15.0
+                  node-radius (/ node-diameter 2)]
               (.setColor graphics node-color)
               (dotimes [node-index node-count]
                 (let [x (screen-x (aget positions (int (* 2 node-index))))
@@ -685,7 +711,7 @@
 (defn- graph-content
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
-                canvas-width canvas-height selected-index vars]} @state-atom
+                canvas-width canvas-height selected-index vars edges]} @state-atom
         ^floats positions positions-array
         graph-node {:type :dependency-graph
                     :cache-image? false
@@ -703,6 +729,7 @@
                                                                  positions-array node-count scale)
             translate-x (+ translate-x graph-content-offset-x)
             translate-y (+ translate-y graph-content-offset-y)
+            label-node-indices (sort (labelled-node-indices edges positions label-scale))
             placements (mapv (fn [node-index]
                                (let [x (+ (double translate-x)
                                           (* (double (aget positions (int (* 2 node-index))))
@@ -711,7 +738,7 @@
                                           (* (double (aget positions (int (inc (* 2 node-index)))))
                                              (double label-scale)))]
                                  [(+ x 6.0) (- y 10.0)]))
-                             (range node-count))
+                             label-node-indices)
             children (mapv (fn [node-index]
                              (create-label-node state-atom
                                                 (nth vars node-index)
@@ -719,7 +746,7 @@
                                                 (if (= node-index selected-index)
                                                   [1.0 0.82 0.3]
                                                   [1.0 1.0 1.0])))
-                           (range node-count))
+                           label-node-indices)
             label-layer {:type :label-layer
                          :cache-image? false
                          :width graph-content-width
@@ -820,7 +847,7 @@
 
 (defn spring-view-demo []
   (analyze!)
-  [spring-view (:dependency-graph core-analysis)])
+  [spring-view (:dependency-graph analysis #_core-analysis)])
 
 #_(application/def-start tagging-view-demo)
 (application/def-start spring-view-demo)
