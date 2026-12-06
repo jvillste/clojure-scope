@@ -289,9 +289,9 @@
 (defn- wheel-zoom-multiplier
   [event]
   (let [precise (:precise-wheel-rotation event)
-        amount (if (and precise (not (zero? (double precise))))
-                 precise
-                 (or (:wheel-rotation event) 0.0))]
+        amount (- (if (and precise (not (zero? (double precise))))
+                    precise
+                    (or (:wheel-rotation event) 0.0)))]
     (Math/pow zoom-factor (double amount))))
 
 (deftest test-wheel-zoom-multiplier
@@ -332,13 +332,13 @@
 
 (def ^:private graph-canvas-width 1000)
 (def ^:private graph-canvas-height 1000)
-(def ^:private graph-content-width 20000)
-(def ^:private graph-content-height 20000)
+(def ^:private graph-content-width 100000)
+(def ^:private graph-content-height 100000)
 (def ^:private graph-content-offset-x (/ (- graph-content-width graph-canvas-width) 2.0))
 (def ^:private graph-content-offset-y (/ (- graph-content-height graph-canvas-height) 2.0))
 (def ^:private zoom-factor 1.1)
 (def ^:private minimum-zoom 0.1)
-(def ^:private maximum-zoom 10.0)
+(def ^:private maximum-zoom 100.0)
 
 (def ^:private view-cull-margin
   120.0)
@@ -531,7 +531,7 @@
     (when (> distance 1.0e-6)
       (let [unit-x (/ delta-x distance)
             unit-y (/ delta-y distance)
-            head-length (min 14.0 (* 0.3 distance))
+            head-length (min 30.0 (* 0.3 distance))
             head-width (* 0.5 head-length)
             base-x (- x2 (* head-length unit-x))
             base-y (- y2 (* head-length unit-y))
