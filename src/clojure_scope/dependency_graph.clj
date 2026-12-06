@@ -376,6 +376,7 @@
 (def ^:private graph-node-distance 50)
 (def ^:private simulation-total-iterations 2000)
 (def ^:private simulation-chunk-size 25)
+(def ^:private simulation-target-duration-milliseconds 4000)
 (def ^:private simulation-front-buffer-count 3)
 (def ^:private animation-wake-up-milliseconds 16)
 (def ^:private settled-chunk-count 3)
@@ -598,7 +599,8 @@
 (defn- start-simulation!
   [layout state-atom node-distance total-iterations chunk-size settle-threshold]
   (let [^MemorySegment positions (:positions layout)
-        node-count (long (:node-count layout))]
+        node-count (long (:node-count layout))
+        simulation-start-nanoseconds (System/nanoTime)]
     (doto (Thread.
            (fn []
              (try
@@ -633,6 +635,15 @@
                                   (-> state
                                       (assoc :front-index target-index)
                                       (update :version inc))))
+                         (let [elapsed-nanoseconds (- (System/nanoTime) simulation-start-nanoseconds)
+                               target-nanoseconds (* 1000000 simulation-target-duration-milliseconds)
+                               desired-nanoseconds (* target-nanoseconds
+                                                      (/ (double iteration-after)
+                                                         (double total-iterations)))
+                               sleep-milliseconds (long (/ (max 0 (- desired-nanoseconds elapsed-nanoseconds))
+                                                           1000000))]
+                           (when (pos? sleep-milliseconds)
+                             (Thread/sleep sleep-milliseconds)))
                          (recur iteration-after
                                 (if (< delta settle-threshold)
                                   (inc small-delta-count)
@@ -784,6 +795,7 @@
                    :last-window-width viewport-width
                    :last-window-height viewport-height))
           (when-not settled?
+            (animation/time!)
             (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
           (spring-scene state-atom)))
       {::state-atom state-atom})))
