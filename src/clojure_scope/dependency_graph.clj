@@ -343,13 +343,6 @@
 (def ^:private view-cull-margin
   120.0)
 
-(defn- point-in-view?
-  [x y scroll-x scroll-y viewport-width viewport-height margin]
-  (let [window-x (+ x scroll-x)
-        window-y (+ y scroll-y)]
-    (and (<= (- margin) window-x (+ viewport-width margin))
-         (<= (- margin) window-y (+ viewport-height margin)))))
-
 (defn- segment-in-view?
   [x1 y1 x2 y2 scroll-x scroll-y viewport-width viewport-height margin]
   (let [window-x1 (+ x1 scroll-x)
@@ -360,10 +353,6 @@
          (>= (max window-x1 window-x2) (- margin))
          (<= (min window-y1 window-y2) (+ viewport-height margin))
          (>= (max window-y1 window-y2) (- margin)))))
-
-(deftest test-point-in-view?
-  (is (point-in-view? 9600 9600 -9500 -9500 1000 1000 120))
-  (is (not (point-in-view? 20000 500 -9500 -9500 1000 1000 120))))
 
 (deftest test-segment-in-view?
   (is (segment-in-view? 9000 9500 11000 9500 -9500 -9500 1000 1000 120))
@@ -593,18 +582,14 @@
               (dotimes [node-index node-count]
                 (let [x (screen-x (aget positions (int (* 2 node-index))))
                       y (screen-y (aget positions (int (inc (* 2 node-index)))))]
-                  (when (point-in-view? x y (:x scroll) (:y scroll)
-                                        viewport-width viewport-height view-cull-margin)
-                    (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
-                    (.fill graphics node-shape))))
+                  (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
+                  (.fill graphics node-shape)))
               (when (and selected-index (< (long selected-index) (long node-count)))
                 (let [x (screen-x (aget positions (int (* 2 selected-index))))
                       y (screen-y (aget positions (int (inc (* 2 selected-index)))))]
-                  (when (point-in-view? x y (:x scroll) (:y scroll)
-                                        viewport-width viewport-height view-cull-margin)
-                    (.setColor graphics selected-node-color)
-                    (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
-                    (.fill graphics node-shape)))))
+                  (.setColor graphics selected-node-color)
+                  (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
+                  (.fill graphics node-shape))))
             (finally
               (.setClip graphics old-clip))))))))
 
@@ -707,8 +692,6 @@
                                                                  positions-array node-count scale)
             translate-x (+ translate-x graph-content-offset-x)
             translate-y (+ translate-y graph-content-offset-y)
-            scroll @(:scroll-state-atom @state-atom)
-            [viewport-width viewport-height] (current-viewport-size canvas-width canvas-height)
             placements (mapv (fn [node-index]
                                (let [x (+ (double translate-x)
                                           (* (double (aget positions (int (* 2 node-index))))
@@ -718,12 +701,6 @@
                                              (double label-scale)))]
                                  [(+ x 6.0) (- y 10.0)]))
                              (range node-count))
-            visible-label-indices (filter (fn [node-index]
-                                            (let [[x y] (nth placements node-index)]
-                                              (point-in-view? x y (:x scroll) (:y scroll)
-                                                              viewport-width viewport-height
-                                                              view-cull-margin)))
-                                          (range node-count))
             children (mapv (fn [node-index]
                              (create-label-node state-atom
                                                 (nth vars node-index)
@@ -731,15 +708,13 @@
                                                 (if (= node-index selected-index)
                                                   [1.0 0.82 0.3]
                                                   [1.0 1.0 1.0])))
-                           visible-label-indices)
-            visible-placements (mapv (fn [node-index] (nth placements node-index))
-                                     visible-label-indices)
+                           (range node-count))
             label-layer {:type :label-layer
                          :cache-image? false
                          :width graph-content-width
                          :height graph-content-height
                          :children children
-                         :placements visible-placements
+                         :placements placements
                          :make-layout label-layer-make-layout}]
         (assoc (layouts/superimpose graph-node label-layer)
                :cache-image? false))
