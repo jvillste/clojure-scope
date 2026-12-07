@@ -1031,6 +1031,24 @@
                                                   (:width node)
                                                   (:height node))])))})
 
+(defn- source-scroll-view
+  [scroll-state-atom content]
+  (fill-available-area
+   (assoc (visuals/clip (layouts/transpose (:x @scroll-state-atom)
+                                           (:y @scroll-state-atom)
+                                           content))
+          :mouse-event-handler
+          (fn [_node event]
+            (when (and (= :mouse-wheel-rotated (:type event))
+                       (or (= :going-down (:handling-phase event))
+                           (= :on-target (:handling-phase event))))
+              (swap! scroll-state-atom
+                     update
+                     (if (:horizontal? event) :x :y)
+                     (fn [value]
+                       (- value (* 10 (:precise-wheel-rotation event))))))
+            event))))
+
 (defn- source-view
   [state-atom]
   (let [{:keys [selected-var]} @state-atom
@@ -1039,13 +1057,15 @@
      (layouts/box 10
                   (visuals/rectangle-2 :fill-color [0.1 0.1 1.0 0.35]
                                        :corner-arc-radius 20)
-                  (layouts/vertically-2 {}
-                                        (if source
-                                          (for [row (string/split source #"\n")]
-                                            (ui/text row))
-                                          (ui/text (if selected-var
-                                                     (str "No source available for " (var-label selected-var))
-                                                     "Select a node to see its source code."))))
+                  (source-scroll-view
+                   (:source-scroll-state-atom @state-atom)
+                   (layouts/vertically-2 {}
+                                         (if source
+                                           (for [row (string/split source #"\n")]
+                                             (ui/text row))
+                                           (ui/text (if selected-var
+                                                      (str "No source available for " (var-label selected-var))
+                                                      "Select a node to see its source code.")))))
                   {:fill-width? true
                    :fill-height? true}))))
 
@@ -1093,6 +1113,7 @@
                      :scroll-state-atom (dependable-atom/atom
                                          (centered-scroll initial-viewport-width initial-canvas-height
                                                           (:width initial-content) (:height initial-content)))
+                     :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                      :last-window-width initial-viewport-width
                      :last-window-height initial-viewport-height
                      :canvas-width initial-viewport-width
