@@ -276,7 +276,13 @@
                        2
                        (arrow-head-coordinates from to))]})
 
+(declare restart-simulation!)
+
 (defn spring-view-keyboard-event-handler [state-atom _node event]
+  (when (and (= (:type event) :key-pressed)
+             (= :space (:key event))
+             (not (:is-auto-repeat event)))
+    (restart-simulation! state-atom))
   (when (and (= (:type event) :key-pressed)
              (= :meta (:key event)))
     (swap! state-atom assoc :meta-down? true))
@@ -284,7 +290,7 @@
              (= :meta (:key event)))
     (swap! state-atom assoc :meta-down? false)))
 
-(declare anchored-zoom zoom-factor)
+(declare anchored-zoom zoom-factor current-position-array)
 
 (defn- wheel-zoom-multiplier
   [event]
@@ -313,14 +319,15 @@
                   (:handling-phase event))
                (= :on-target
                   (:handling-phase event))))
-    (let [{:keys [scale positions-array node-count canvas-width canvas-height
-                  scroll-state-atom]} @state-atom
+    (let [{:keys [scale node-count canvas-width canvas-height
+                  scroll-state-atom] :as state} @state-atom
+          positions (current-position-array state)
           scroll @scroll-state-atom
           zoom-multiplier (wheel-zoom-multiplier event)
           [new-scale new-scroll-x new-scroll-y]
           (anchored-zoom scale zoom-multiplier (:x event) (:y event)
                          (:x scroll) (:y scroll)
-                         canvas-width canvas-height positions-array node-count)]
+                         canvas-width canvas-height positions node-count)]
       (swap! scroll-state-atom assoc :x new-scroll-x :y new-scroll-y)
       (swap! state-atom assoc :scale new-scale)
       :stop)
@@ -336,7 +343,7 @@
 (def ^:private minimum-zoom 0.1)
 (def ^:private maximum-zoom 200.0)
 
-(def ^:private minimum-label-edge-length 1.0)
+(def ^:private minimum-label-edge-length 300.0)
 
 (defn- labelled-node-indices
   "Returns the node indices that are endpoints of at least one edge whose
@@ -381,9 +388,9 @@
 
 (def ^:private graph-padding 60.0)
 (def ^:private graph-node-distance 50)
-(def ^:private simulation-total-iterations 2000)
+(def ^:private simulation-total-iterations 10000)
 (def ^:private simulation-chunk-size 25)
-(def ^:private simulation-target-duration-milliseconds 1000)
+(def ^:private simulation-target-duration-milliseconds 30000)
 (def ^:private simulation-front-buffer-count 3)
 (def ^:private animation-wake-up-milliseconds 16)
 (def ^:private settled-chunk-count 3)
@@ -403,6 +410,21 @@
   [^MemorySegment source ^floats target node-count]
   (MemorySegment/copy source ValueLayout/JAVA_FLOAT 0 target 0
                       (int (element-count node-count))))
+
+(defn- current-position-array
+  "Returns the settled positions, or a snapshot of the current animation
+  front buffer. The snapshot keeps the content size and the drawing of one
+  frame consistent even when the simulation publishes a newer frame."
+  [state]
+  (or (:positions-array state)
+      (let [node-count (long (:node-count state))
+            positions (float-array (int (element-count node-count)))]
+        (locking (:position-lock state)
+          (copy-positions-to-array! (nth (:front-segments state)
+                                         (long (:front-index state)))
+                                    positions
+                                    node-count))
+        positions)))
 
 (defn- max-segment-delta
   [^MemorySegment first-segment ^MemorySegment second-segment node-count]
@@ -553,15 +575,8 @@
         (.closePath head-path)))))
 
 (defn- draw-graph!
-  [state-atom graphics width height _version zoom]
-  (let [{:keys [node-count edges position-array positions-array front-segments front-index selected-index
-                canvas-width canvas-height]
-         :as state}
-        @state-atom
-        ^floats positions (or positions-array position-array)]
-    (when-not positions-array
-      (locking (:position-lock state)
-        (copy-positions-to-array! (nth front-segments front-index) position-array node-count)))
+  [state-atom ^floats positions graphics width height _version zoom]
+  (let [{:keys [node-count edges selected-index canvas-width canvas-height]} @state-atom]
     (when (pos? (long node-count))
       (let [{:keys [scale translate-x translate-y]}
             (graph-content-transform canvas-width canvas-height
@@ -623,7 +638,8 @@
                             (fn [state]
                               (-> state
                                   (assoc :settled? true
-                                         :positions-array positions-array)
+                                         :positions-array positions-array
+                                         :simulation-running? false)
                                   (update :version inc)))))
                    (let [steps (long (min chunk-size (- total-iterations iteration)))]
                      (clodin-spring-layout/run-simulation-chunk! layout node-distance
@@ -659,9 +675,38 @@
                                   0)))))))
                (catch Throwable throwable
                  (println "spring layout simulation failed:" throwable)
-                 (swap! state-atom assoc :settled? true :simulation-error throwable)))))
+                 (swap! state-atom assoc
+                        :settled? true
+                        :simulation-error throwable
+                        :simulation-running? false)))))
       (.setDaemon true)
       (.start))))
+
+(defn- restart-simulation!
+  [state-atom]
+  (let [{:keys [simulation-running? layout node-distance
+                front-segments position-lock]} @state-atom
+        node-count (long (:node-count layout))]
+    (when (and (not simulation-running?)
+               (pos? node-count))
+      (let [initial-positions (clodin-spring-layout/random-initial-positions node-count
+                                                                             node-distance)
+            target-segment (nth front-segments 0)]
+        (clodin-spring-layout/write-positions! layout initial-positions)
+        (locking position-lock
+          (copy-positions! (:positions layout) target-segment node-count))
+        (swap! state-atom
+               (fn [state]
+                 (-> state
+                     (assoc :front-index 0
+                            :positions-array nil
+                            :settled? false
+                            :simulation-running? true
+                            :simulation-error nil)
+                     (update :version inc))))
+        (start-simulation! layout state-atom node-distance
+                           simulation-total-iterations simulation-chunk-size
+                           (max 0.01 (* 0.001 node-distance)))))))
 
 (defn- label-mouse-event-handler
   [state-atom var node-index _node event]
@@ -689,12 +734,12 @@
                                  (:placements node))))
 
 (defn- graph-view-node
-  [state-atom width height version scale]
+  [state-atom ^floats positions width height version scale]
   {:type :dependency-graph
    :width width
    :height height
    :draw-function (fn [graphics node-width node-height node-version node-scale]
-                    (draw-graph! state-atom graphics node-width node-height
+                    (draw-graph! state-atom positions graphics node-width node-height
                                  node-version node-scale))
    :image-function-parameter-keys [:width :height :version :scale]
    :version version
@@ -705,17 +750,17 @@
 (defn- graph-content
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
-                canvas-width canvas-height selected-index vars edges]} @state-atom
-        ^floats positions positions-array]
+                canvas-width canvas-height selected-index vars edges] :as state} @state-atom
+        ^floats positions (current-position-array state)
+        {content-width :width
+         content-height :height
+         label-scale :scale
+         translate-x :translate-x
+         translate-y :translate-y}
+        (graph-content-transform canvas-width canvas-height
+                                 positions node-count scale)]
     (if (and settled? positions-array)
-      (let [{label-scale :scale
-             translate-x :translate-x
-             translate-y :translate-y
-             content-width :width
-             content-height :height}
-            (graph-content-transform canvas-width canvas-height
-                                     positions node-count scale)
-            label-node-indices (sort (labelled-node-indices edges positions label-scale))
+      (let [label-node-indices (sort (labelled-node-indices edges positions label-scale))
             placements (mapv (fn [node-index]
                                (let [x (+ (double translate-x)
                                           (* (double (aget positions (int (* 2 node-index))))
@@ -740,10 +785,10 @@
                          :children children
                          :placements placements
                          :make-layout label-layer-make-layout}
-            graph-node (graph-view-node state-atom content-width content-height
+            graph-node (graph-view-node state-atom positions content-width content-height
                                         version scale)]
         (layouts/superimpose graph-node label-layer))
-      (graph-view-node state-atom graph-canvas-width graph-canvas-height
+      (graph-view-node state-atom positions content-width content-height
                        version scale))))
 
 (defn- spring-scene
@@ -789,16 +834,22 @@
                      :last-window-height initial-viewport-height
                      :canvas-width graph-canvas-width
                      :canvas-height graph-canvas-height
-                     :settled-scroll-initialized? false
+                     :simulation-running? false
+                     :simulation-error nil
+                     :layout layout
+                     :node-distance graph-node-distance
                      :position-lock (Object.)})]
     (copy-positions! (:positions layout) (nth front-segments 0) node-count)
     (if (pos? node-count)
-      (start-simulation! layout state-atom graph-node-distance
-                         simulation-total-iterations simulation-chunk-size
-                         (max 0.01 (* 0.001 graph-node-distance)))
+      (do
+        (swap! state-atom assoc :simulation-running? true)
+        (start-simulation! layout state-atom graph-node-distance
+                           simulation-total-iterations simulation-chunk-size
+                           (max 0.01 (* 0.001 graph-node-distance))))
       (swap! state-atom assoc
              :settled? true
-             :positions-array (float-array 0)))
+             :positions-array (float-array 0)
+             :simulation-running? false))
     (with-meta
       (fn [_dependency-graph]
         (let [state @state-atom
@@ -815,16 +866,6 @@
             (swap! state-atom assoc
                    :last-window-width viewport-width
                    :last-window-height viewport-height))
-          (when (and settled?
-                     (not (:settled-scroll-initialized? state)))
-            (let [{:keys [width height]}
-                  (graph-content-transform graph-canvas-width graph-canvas-height
-                                           (:positions-array state)
-                                           (:node-count state)
-                                           (:scale state))]
-              (reset! scroll-state-atom
-                      (centered-scroll viewport-width viewport-height width height))
-              (swap! state-atom assoc :settled-scroll-initialized? true)))
           (when-not settled?
             (animation/time!)
             (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
@@ -851,7 +892,7 @@
 
 (defn spring-view-demo []
   (analyze!)
-  [spring-view (:dependency-graph analysis #_core-analysis)])
+  [spring-view (take 5 (:dependency-graph analysis #_core-analysis))])
 
 #_(application/def-start tagging-view-demo)
 (application/def-start spring-view-demo)

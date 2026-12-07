@@ -1,6 +1,8 @@
 (ns clojure-scope.spring-layout
   (:require
-   [clojure.test :refer [deftest is testing]]))
+   [clojure.test :refer [deftest is testing]])
+  (:import
+   (java.util Random)))
 
 (def ^:private minimum-distance
   1.0e-9)
@@ -104,6 +106,42 @@
                                node-count))]
                [(* radius (Math/cos angle))
                 (* radius (Math/sin angle))]))))))
+
+(defn random-initial-positions
+  "returns starting positions with every node at a random angle on the same
+  circle. The optional Random source makes the result repeatable in tests."
+  ([node-count node-distance]
+   (random-initial-positions node-count node-distance (Random.)))
+  ([node-count node-distance ^Random random]
+   (if (< node-count 2)
+     (vec (repeat node-count [0.0 0.0]))
+     (let [radius (/ (* node-distance (Math/sqrt node-count))
+                     2.0)]
+       (vec (for [_ (range node-count)]
+              (let [angle (* 2.0 Math/PI (.nextDouble random))]
+                [(* radius (Math/cos angle))
+                 (* radius (Math/sin angle))])))))))
+
+(deftest test-random-initial-positions
+  (is (= [] (random-initial-positions 0 10 (Random. 1))))
+  (is (= [[0.0 0.0]] (random-initial-positions 1 10 (Random. 1))))
+
+  (testing "places every node at the same distance from the origin"
+    (let [positions (random-initial-positions 20 10 (Random. 1))
+          radius (/ (* 10 (Math/sqrt 20))
+                    2.0)]
+      (is (= 20 (count positions)))
+      (is (every? (fn [[x y]]
+                    (< (Math/abs (- (Math/sqrt (+ (* x x) (* y y)))
+                                    radius))
+                       1.0e-9))
+                  positions))))
+
+  (testing "uses the given random source"
+    (is (= (random-initial-positions 5 10 (Random. 1))
+           (random-initial-positions 5 10 (Random. 1))))
+    (is (not= (random-initial-positions 5 10 (Random. 1))
+              (random-initial-positions 5 10 (Random. 2))))))
 
 (deftest test-initial-positions
   (is (= [] (initial-positions 0 10)))

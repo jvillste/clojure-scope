@@ -324,21 +324,32 @@
           (vec (repeat node-count []))
           edge-index-pairs))
 
+(defn random-initial-positions
+  "Returns random starting positions on the initial circle."
+  [node-count node-distance]
+  (scope-spring-layout/random-initial-positions node-count node-distance))
+
 (defn graph-layout
   "Allocates a layout for the given dependency graph: the shared arena, the
   position and displacement scratch buffers, the CSR neighbour buffers, and
-  the initial circle positions written into the positions buffer. Returns
+  the initial circle positions written into the positions buffer. By default
+  every node starts at a random angle on the circle, so repeated simulations
+  begin from new positions. Returns
   {:vars [...] :layout <layout> :edges [[from-index to-index] ...]} where
   layout is the map from layout-buffers. The arena stays open until the
   caller closes it, so this can be used for live simulations."
-  [dependency-graph & [{:keys [node-distance] :or {node-distance 10}}]]
+  [dependency-graph & [{:keys [node-distance randomize-initial-positions?]
+                        :or {node-distance 10
+                             randomize-initial-positions? true}}]]
   (let [initial (spring-layout/layout-dependency-graph dependency-graph
                                                        {:node-distance node-distance
                                                         :iterations 0})
         vars (vec (keys initial))
         edges (edge-index-pairs dependency-graph (index-by-var vars))
         neighbours (neighbours-by-node-index edges (count vars))
-        initial-positions (mapv (fn [var] (let [{:keys [x y]} (get initial var)] [x y])) vars)
+        initial-positions (if randomize-initial-positions?
+                            (random-initial-positions (count vars) node-distance)
+                            (mapv (fn [var] (let [{:keys [x y]} (get initial var)] [x y])) vars))
         layout (layout-buffers neighbours)]
     (write-positions! layout initial-positions)
     {:vars vars :layout layout :edges edges}))
@@ -353,7 +364,8 @@
   [dependency-graph & [{:keys [node-distance iterations]
                         :or {node-distance 10 iterations 200}}]]
   (let [{:keys [vars layout]} (graph-layout dependency-graph
-                                            {:node-distance node-distance})]
+                                            {:node-distance node-distance
+                                             :randomize-initial-positions? false})]
     (try
       (run-simulation! layout node-distance iterations)
       (into {}
