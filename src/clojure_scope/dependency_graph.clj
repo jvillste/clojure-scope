@@ -341,7 +341,7 @@
 (def ^:private graph-canvas-height 1000)
 (def ^:private zoom-factor 1.1)
 (def ^:private minimum-zoom 0.1)
-(def ^:private maximum-zoom 200.0)
+(def ^:private maximum-zoom 100.0)
 
 (def ^:private minimum-label-edge-length 300.0)
 
@@ -722,7 +722,11 @@
 (defn- create-label-node
   [state-atom var node-index color]
   (assoc (layouts/with-margins 10 0 0 10
-           (spring-graph-text (str (last var)) {:color color}))
+           (visuals/static-text (str (last var))
+                                (or color [1.0 1.0 1.0])
+                                spring-graph-font
+                                graph-canvas-width
+                                graph-canvas-height))
          :mouse-event-handler (fn [node event]
                                 (label-mouse-event-handler state-atom var node-index node event))
          :can-gain-focus? true))
