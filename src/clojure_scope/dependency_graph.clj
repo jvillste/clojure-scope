@@ -190,7 +190,7 @@
                                               (->> (:var-definitions analysis)
                                                    (map clojure-scope/var-definition-to-var)))))
 
-(def spring-graph-font (font/create-by-name "CourierNewPSMT" 30))
+(def spring-graph-font (font/create-by-name "CourierNewPSMT" 50))
 
 (defn spring-graph-text [string & [{:keys [color]}]]
   (visuals/text-area string (or color [1.0 1.0 1.0]) spring-graph-font))
@@ -223,7 +223,7 @@
                                      (/ (* 360.0 (double index))
                                         (double namespace-count))
                                      0.7
-                                     0.65)]))
+                                     0.85)]))
           namespaces)))
 
 (deftest test-var-label
@@ -915,11 +915,23 @@
     (assoc (visuals/static-text (var-label var)
                                 (or color [1.0 1.0 1.0])
                                 spring-graph-font
-                                graph-canvas-width
-                                graph-canvas-height)
+                                Double/POSITIVE_INFINITY
+                                Double/POSITIVE_INFINITY)
            :mouse-event-handler (fn [node event]
                                   (label-mouse-event-handler state-atom var node-index node event))
            :can-gain-focus? true)))
+
+(deftest test-label-text-does-not-wrap
+  (let [state-atom (dependable-atom/atom {:selected-index nil
+                                          :selected-var nil
+                                          :selection-depth 0
+                                          :version 0})
+        label-node (create-label-node state-atom
+                                      ["example.namespace" (apply str (repeat 300 "x"))]
+                                      0
+                                      [1.0 1.0 1.0])
+        text-node (first (:children label-node))]
+    (is (= 1 (count (:rows text-node))))))
 
 (deftest test-background-click-only-clears-when-not-going-down
   (let [state-atom (dependable-atom/atom {:selected-index 0
@@ -1098,7 +1110,7 @@
   [row]
   (visuals/static-text row
                        [1.0 1.0 1.0]
-                       ui/font
+                       spring-graph-font
                        Double/POSITIVE_INFINITY
                        Double/POSITIVE_INFINITY))
 
@@ -1114,7 +1126,7 @@
         source (source-code-for-var selected-var)]
     (fill-available-area
      (layouts/box 10
-                  (visuals/rectangle-2 :fill-color [0.1 0.1 1.0 0.35]
+                  (visuals/rectangle-2 :fill-color [0.0 0.0 0.0 0.55]
                                        :corner-arc-radius 20)
                   (source-scroll-view
                    (:source-scroll-state-atom @state-atom)
