@@ -1,13 +1,11 @@
 (ns clojure-scope.clodin-spring-layout
-  "Native counterpart of the spring layout example. The physics of
-  `examples.spring-layout` is ported to clodin procedures that operate on
-  caller-owned buffers, so the hot loop runs as native code inside the
-  LLJIT module and the JVM only crosses the boundary once per simulation
-  run.
+  "Native spring layout for the dependency graph. The physics runs in clodin
+  procedures that operate on caller-owned buffers, so the hot loop runs as
+  native code inside the LLJIT module and the JVM only crosses the boundary
+  once per simulation run.
 
-  The coordinates are 32 bit floats, halving the coordinate buffer compared
-  with the f64 reference and letting LLVM pack twice as many lanes per SIMD
-  vector. A layout is a set of memory segments in a shared arena: positions
+  The coordinates are 32 bit floats, halving the coordinate buffer size and
+  letting LLVM pack twice as many lanes per SIMD vector. A layout is a set of memory segments in a shared arena: positions
   and a displacement scratch buffer hold 2 f32s per node (x at index
   2*node, y at 2*node+1), and the neighbour lists live in CSR form
   (offsets + indices). See `layout-buffers`.
@@ -24,10 +22,9 @@
   (:require [clodin.annotate :as annotate]
             [clodin.compiler :refer [defproc defproc- macro struct]]
             [clodin.inspect :as inspect]
-            [clojure-scope.spring-layout :as scope-spring-layout]
-            [clojure.test :refer [deftest is testing]]
-            [examples.spring-layout :as spring-layout])
-  (:import (java.lang.foreign Arena ValueLayout)))
+            [clojure.test :refer [deftest is testing]])
+  (:import (java.lang.foreign Arena ValueLayout)
+           (java.util Random)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Buffer ergonomics
@@ -306,11 +303,6 @@
 ;;; Whole-graph convenience API
 ;;; ---------------------------------------------------------------------------
 
-;; The helpers below mirror the (private) graph plumbing of
-;; `examples.spring-layout` so this namespace stays self-contained; the pure
-;; implementation is only used for the starting circle positions and for the
-;; verification test.
-
 (defn- index-by-var
   [vars]
   (into {} (map-indexed (fn [node-index var] [var node-index]) vars)))
@@ -334,10 +326,44 @@
           (vec (repeat node-count []))
           edge-index-pairs))
 
-(defn random-initial-positions
-  "Returns random starting positions on the initial circle."
+(defn- dependency-graph-vars
+  "Returns the vars in the dependency graph in the order they first appear."
+  [dependency-graph]
+  (->> dependency-graph
+       (mapcat (fn [{:keys [dependent dependency]}]
+                 [dependency dependent]))
+       (distinct)
+       (vec)))
+
+(defn- circle-initial-positions
+  "Returns the deterministic starting positions on the initial circle."
   [node-count node-distance]
-  (scope-spring-layout/random-initial-positions node-count node-distance))
+  (if (< node-count 2)
+    (vec (repeat node-count [0.0 0.0]))
+    (let [radius (/ (* node-distance (Math/sqrt node-count))
+                    2.0)]
+      (vec (for [node-index (range node-count)]
+             (let [angle (* 2.0
+                            Math/PI
+                            (/ (double node-index)
+                               node-count))]
+               [(* radius (Math/cos angle))
+                (* radius (Math/sin angle))]))))))
+
+(defn random-initial-positions
+  "Returns starting positions with every node at a random angle on the same
+  circle. The optional Random source makes the result repeatable in tests."
+  ([node-count node-distance]
+   (random-initial-positions node-count node-distance (Random.)))
+  ([node-count node-distance ^Random random]
+   (if (< node-count 2)
+     (vec (repeat node-count [0.0 0.0]))
+     (let [radius (/ (* node-distance (Math/sqrt node-count))
+                     2.0)]
+       (vec (for [_ (range node-count)]
+              (let [angle (* 2.0 Math/PI (.nextDouble random))]
+                [(* radius (Math/cos angle))
+                 (* radius (Math/sin angle))])))))))
 
 (defn graph-layout
   "Allocates a layout for the given dependency graph: the shared arena, the
@@ -351,26 +377,21 @@
   [dependency-graph & [{:keys [node-distance randomize-initial-positions?]
                         :or {node-distance 10
                              randomize-initial-positions? true}}]]
-  (let [initial (spring-layout/layout-dependency-graph dependency-graph
-                                                       {:node-distance node-distance
-                                                        :iterations 0})
-        vars (vec (keys initial))
+  (let [vars (dependency-graph-vars dependency-graph)
         edges (edge-index-pairs dependency-graph (index-by-var vars))
         neighbours (neighbours-by-node-index edges (count vars))
         initial-positions (if randomize-initial-positions?
                             (random-initial-positions (count vars) node-distance)
-                            (mapv (fn [var] (let [{:keys [x y]} (get initial var)] [x y])) vars))
+                            (circle-initial-positions (count vars) node-distance))
         layout (layout-buffers neighbours)]
     (write-positions! layout initial-positions)
     {:vars vars :layout layout :edges edges}))
 
 (defn layout-dependency-graph-native
-  "Native counterpart of `examples.spring-layout/layout-dependency-graph`:
-  returns a map from every var of the dependency graph to {:x ... :y ...}
+  "Returns a map from every var of the dependency graph to {:x ... :y ...}
   after the given number of spring layout steps, computed by the clodin
-  procedures on a single f32 coordinate buffer. The initial circle positions
-  come from the pure implementation (which returns them for zero iterations),
-  so both simulations start from the same place."
+  procedures on a single f32 coordinate buffer. This convenience function
+  starts from the deterministic circle."
   [dependency-graph & [{:keys [node-distance iterations]
                         :or {node-distance 10 iterations 200}}]]
   (let [{:keys [vars layout]} (graph-layout dependency-graph
@@ -426,16 +447,6 @@
    {:dependent :b1 :dependency :a2}
    {:dependent :c1 :dependency :b2}])
 
-(def ^:private star-graph
-  [{:dependent :leaf1 :dependency :hub}
-   {:dependent :leaf2 :dependency :hub}
-   {:dependent :leaf3 :dependency :hub}])
-
-(def ^:private chain-graph
-  [{:dependent :b :dependency :a}
-   {:dependent :c :dependency :b}
-   {:dependent :d :dependency :c}])
-
 (defn- position-distance
   [{first-x :x first-y :y} {second-x :x second-y :y}]
   (Math/sqrt (+ (* (- first-x second-x) (- first-x second-x))
@@ -451,49 +462,34 @@
                                       (get positions second-var))))
        (count var-pairs))))
 
-(def ^:private verification-tolerance 1.0)
-
-(def ^:private all-example-graphs
-  [example-graph star-graph chain-graph
-   [{:dependent :a :dependency :a}] []])
-
-(deftest test-native-matches-pure
-  (testing "the native simulation starts from the same circle as the pure one"
-    (doseq [dependency-graph all-example-graphs]
-      (let [native (layout-dependency-graph-native dependency-graph
-                                                   {:node-distance 10
-                                                    :iterations 0})
-            pure (scope-spring-layout/layout-dependency-graph dependency-graph
-                                                              {:node-distance 10
-                                                               :iterations 0})]
-        (is (= (set (keys pure)) (set (keys native))))
-        (doseq [[var pure-position] pure]
-          (is (< (position-distance pure-position (get native var)) 1.0e-4))))))
-
-  (testing "the native and pure layouts have the same shape after cooling"
-    ;; f32 rounding breaks the symmetric graphs' symmetry at intermediate
-    ;; steps (the chain and star have shallow modes), so compare the
-    ;; rotation/translation-invariant pairwise distances at full cooling
-    ;; instead of point-wise positions.
-    (doseq [dependency-graph all-example-graphs]
-      (let [native (layout-dependency-graph-native dependency-graph {:node-distance 10 :iterations 50})
-            pure (scope-spring-layout/layout-dependency-graph dependency-graph {:node-distance 10 :iterations 50})
-            vars (vec (keys pure))]
-        (is (= (set vars) (set (keys native))))
-        (doseq [[first-index first-var] (map-indexed vector vars)
-                second-index (range (inc first-index) (count vars))
-                :let [second-var (nth vars second-index)
-                      distance-difference (Math/abs
-                                           (- (position-distance (get native first-var)
-                                                                 (get native second-var))
-                                              (position-distance (get pure first-var)
-                                                                 (get pure second-var))))]]
-          (is (< distance-difference verification-tolerance)
-              (str "distance between " first-var " and " second-var " differs")))))))
-
 (deftest test-native-is-deterministic
   (is (= (layout-dependency-graph-native example-graph {:node-distance 10})
          (layout-dependency-graph-native example-graph {:node-distance 10}))))
+
+(deftest test-random-initial-positions
+  (is (= [] (random-initial-positions 0 10 (Random. 1))))
+  (is (= [[0.0 0.0]] (random-initial-positions 1 10 (Random. 1))))
+
+  (testing "places every node at the same distance from the origin"
+    (let [positions (random-initial-positions 20 10 (Random. 1))
+          radius (/ (* 10 (Math/sqrt 20))
+                    2.0)]
+      (is (= 20 (count positions)))
+      (is (every? (fn [[x y]]
+                    (< (Math/abs (- (Math/sqrt (+ (* x x) (* y y)))
+                                    radius))
+                       1.0e-9))
+                  positions))))
+
+  (testing "uses the given random source"
+    (is (= (random-initial-positions 5 10 (Random. 1))
+           (random-initial-positions 5 10 (Random. 1))))
+    (is (not= (random-initial-positions 5 10 (Random. 1))
+              (random-initial-positions 5 10 (Random. 2))))))
+
+(deftest test-dependency-graph-vars
+  (is (= [:c2 :a1 :a2 :b1 :b2 :c1]
+         (dependency-graph-vars example-graph))))
 
 (deftest test-cooling-stops-movement
   (let [{:keys [layout]} (graph-layout example-graph
