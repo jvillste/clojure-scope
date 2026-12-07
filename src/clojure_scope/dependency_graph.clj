@@ -1016,18 +1016,38 @@
   (when (and var (bound? #'source-by-var))
     (get (var-get #'source-by-var) var)))
 
+(defn- fill-available-area
+  [child]
+  {:children [child]
+   :get-size (fn [_node available-width available-height]
+               {:width available-width
+                :height available-height})
+   :make-layout (fn [node]
+                  (update node :children
+                          (fn [[child]]
+                            [(placing/place-child child
+                                                  0
+                                                  0
+                                                  (:width node)
+                                                  (:height node))])))})
+
 (defn- source-view
   [state-atom]
   (let [{:keys [selected-var]} @state-atom
         source (source-code-for-var selected-var)]
-    (layouts/with-margin 10
-      (layouts/vertically-2 {}
-                            (if source
-                              (for [row (string/split source #"\n")]
-                                (ui/text row))
-                              (ui/text (if selected-var
-                                         (str "No source available for " (var-label selected-var))
-                                         "Select a node to see its source code.")))))))
+    (fill-available-area
+     (layouts/box 10
+                  (visuals/rectangle-2 :fill-color [0.1 0.1 1.0 0.35]
+                                       :corner-arc-radius 20)
+                  (layouts/vertically-2 {}
+                                        (if source
+                                          (for [row (string/split source #"\n")]
+                                            (ui/text row))
+                                          (ui/text (if selected-var
+                                                     (str "No source available for " (var-label selected-var))
+                                                     "Select a node to see its source code."))))
+                  {:fill-width? true
+                   :fill-height? true}))))
 
 (defn- spring-scene
   [state-atom]
