@@ -290,7 +290,7 @@
              (= :meta (:key event)))
     (swap! state-atom assoc :meta-down? false)))
 
-(declare anchored-zoom zoom-factor current-position-array)
+(declare anchored-zoom zoom-factor current-position-array clear-selection!)
 
 (defn- wheel-zoom-multiplier
   [event]
@@ -312,13 +312,20 @@
          1.0e-9)))
 
 (defn spring-view-mouse-event-handler [state-atom _node event]
-  (if (and (= :mouse-wheel-rotated
-              (:type event))
-           (:meta-down? @state-atom)
-           (or (= :going-down
-                  (:handling-phase event))
-               (= :on-target
-                  (:handling-phase event))))
+  (cond
+    (and (= :mouse-clicked (:type event))
+         (not= :going-down (:handling-phase event)))
+    (do
+      (clear-selection! state-atom)
+      :stop)
+
+    (and (= :mouse-wheel-rotated
+            (:type event))
+         (:meta-down? @state-atom)
+         (or (= :going-down
+                (:handling-phase event))
+             (= :on-target
+                (:handling-phase event))))
     (let [{:keys [scale node-count canvas-width canvas-height
                   scroll-state-atom] :as state} @state-atom
           positions (current-position-array state)
@@ -336,6 +343,8 @@
                               (assoc :scale new-scale)
                               (update :version inc))))
       :stop)
+
+    :else
     event))
 
 ;;; ---------------------------------------------------------------------------
@@ -579,9 +588,110 @@
                  (- base-y (* head-width perpendicular-y)))
         (.closePath head-path)))))
 
+(defn- visible-node-indices
+  "Returns the node indices within max-hop-distance of selected-index. With no
+  selection, returns every node."
+  [node-count edges selected-index max-hop-distance]
+  (if (nil? selected-index)
+    (set (range node-count))
+    (loop [frontier #{selected-index}
+           visited #{selected-index}
+           distance 0]
+      (if (or (>= distance (or max-hop-distance 0))
+              (empty? frontier))
+        visited
+        (let [next-nodes (into #{}
+                               (keep (fn [[from-index to-index]]
+                                       (cond
+                                         (contains? frontier from-index) to-index
+                                         (contains? frontier to-index) from-index))
+                                     edges))]
+          (recur next-nodes
+                 (into visited next-nodes)
+                 (inc distance)))))))
+
+(deftest test-visible-node-indices
+  (let [edges [[0 1] [1 2] [2 3]]]
+    (is (= #{0 1 2 3} (visible-node-indices 4 edges nil 0)))
+    (is (= #{0 1} (visible-node-indices 4 edges 0 1)))
+    (is (= #{0 1 2} (visible-node-indices 4 edges 0 2)))
+    (is (= #{0 1 2 3} (visible-node-indices 4 edges 0 3)))
+    (is (= #{0 1 2} (visible-node-indices 4 edges 1 1)))
+    (is (= #{1} (visible-node-indices 4 edges 1 0)))))
+
+(defn- visible-edges
+  [edges visible-node-indices]
+  (filterv (fn [[from-index to-index]]
+             (and (contains? visible-node-indices from-index)
+                  (contains? visible-node-indices to-index)))
+           edges))
+
+(deftest test-visible-edges
+  (is (= [[0 1]]
+         (visible-edges [[0 1] [1 2] [2 3]] #{0 1})))
+  (is (= [] (visible-edges [[0 1]] #{0}))))
+
+(defn- select-node!
+  [state-atom node-index var]
+  (swap! state-atom
+         (fn [state]
+           (-> (if (= node-index (:selected-index state))
+                 (update state :selection-depth (fnil inc 1))
+                 (assoc state :selected-index node-index
+                        :selected-var var
+                        :selection-depth 1))
+               (update :version inc)))))
+
+(defn- clear-selection!
+  [state-atom]
+  (swap! state-atom
+         (fn [state]
+           (if (or (:selected-index state) (:selected-var state))
+             (-> state
+                 (assoc :selected-index nil
+                        :selected-var nil
+                        :selection-depth 0)
+                 (update :version inc))
+             state))))
+
+(defn- node-index-at-event
+  [state visible-node-indices event]
+  (when (and (number? (:local-x event))
+             (number? (:local-y event)))
+    (let [positions (current-position-array state)
+          {:keys [scale translate-x translate-y]}
+          (graph-content-transform (:canvas-width state) (:canvas-height state)
+                                   positions (:node-count state) (:scale state))
+          hit-radius 10.0]
+      (some (fn [node-index]
+              (let [x (+ (double translate-x)
+                         (* (double (aget positions (int (* 2 node-index)))) scale))
+                    y (- (double translate-y)
+                         (* (double (aget positions (int (inc (* 2 node-index))))) scale))]
+                (when (<= (Math/hypot (- (double (:local-x event)) x)
+                                      (- (double (:local-y event)) y))
+                          hit-radius)
+                  node-index)))
+            visible-node-indices))))
+
+(defn- graph-mouse-event-handler
+  [state-atom visible-node-indices _node event]
+  (when (and (= :mouse-clicked (:type event))
+             (not= :going-down (:handling-phase event)))
+    (let [state @state-atom
+          node-index (node-index-at-event state visible-node-indices event)]
+      (if (some? node-index)
+        (select-node! state-atom node-index (nth (:vars state) node-index))
+        (clear-selection! state-atom))))
+  (if (and (= :mouse-clicked (:type event))
+           (not= :going-down (:handling-phase event)))
+    :stop
+    event))
+
 (defn- draw-graph!
-  [state-atom ^floats positions graphics width height _version zoom]
-  (let [{:keys [node-count edges selected-index canvas-width canvas-height]} @state-atom]
+  [state-atom ^floats positions visible-node-indices visible-edges
+   graphics width height _version zoom]
+  (let [{:keys [node-count selected-index canvas-width canvas-height]} @state-atom]
     (when (pos? (long node-count))
       (let [{:keys [scale translate-x translate-y]}
             (graph-content-transform canvas-width canvas-height
@@ -592,7 +702,7 @@
             screen-x (fn [x] (+ (double translate-x) (* (double x) (double scale))))
             screen-y (fn [y] (- (double translate-y) (* (double y) (double scale))))]
 
-        (doseq [[from-index to-index] edges]
+        (doseq [[from-index to-index] visible-edges]
           (draw-arrow! line-path head-path
                        (screen-x (aget positions (int (* 2 from-index))))
                        (screen-y (aget positions (int (inc (* 2 from-index)))))
@@ -609,12 +719,14 @@
             (let [node-diameter 10.0
                   node-radius (/ node-diameter 2)]
               (.setColor graphics node-color)
-              (dotimes [node-index node-count]
+              (doseq [node-index visible-node-indices]
                 (let [x (screen-x (aget positions (int (* 2 node-index))))
                       y (screen-y (aget positions (int (inc (* 2 node-index)))))]
                   (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
                   (.fill graphics node-shape)))
-              (when (and selected-index (< (long selected-index) (long node-count)))
+              (when (and selected-index
+                         (contains? visible-node-indices selected-index)
+                         (< (long selected-index) (long node-count)))
                 (let [x (screen-x (aget positions (int (* 2 selected-index))))
                       y (screen-y (aget positions (int (inc (* 2 selected-index)))))]
                   (.setColor graphics selected-node-color)
@@ -716,25 +828,66 @@
 (defn- label-mouse-event-handler
   [state-atom var node-index _node event]
   (when (= :mouse-clicked (:type event))
-    (swap! state-atom
-           (fn [state]
-             (-> state
-                 (assoc :selected-index node-index
-                        :selected-var var)
-                 (update :version inc)))))
-  event)
+    (select-node! state-atom node-index var))
+  (if (= :mouse-clicked (:type event))
+    :stop
+    event))
+
+(deftest test-label-selection-depth
+  (let [state-atom (dependable-atom/atom {:selected-index nil
+                                          :selected-var nil
+                                          :selection-depth 0
+                                          :version 0})]
+    (is (= :stop
+           (label-mouse-event-handler state-atom :a 0 nil
+                                      {:type :mouse-clicked})))
+    (is (= {:selected-index 0 :selection-depth 1}
+           (select-keys @state-atom [:selected-index :selection-depth])))
+    (label-mouse-event-handler state-atom :a 0 nil {:type :mouse-clicked})
+    (is (= 2 (:selection-depth @state-atom)))
+    (label-mouse-event-handler state-atom :b 1 nil {:type :mouse-clicked})
+    (is (= {:selected-index 1 :selection-depth 1}
+           (select-keys @state-atom [:selected-index :selection-depth])))
+    (clear-selection! state-atom)
+    (is (nil? (:selected-index @state-atom)))
+    (is (= 0 (:selection-depth @state-atom)))))
 
 (defn- create-label-node
   [state-atom var node-index color]
-  (assoc (layouts/with-margins 10 0 0 10
-           (visuals/static-text (str (last var))
+  (layouts/with-margins 10 0 0 10
+    (assoc (visuals/static-text (str (last var))
                                 (or color [1.0 1.0 1.0])
                                 spring-graph-font
                                 graph-canvas-width
-                                graph-canvas-height))
-         :mouse-event-handler (fn [node event]
-                                (label-mouse-event-handler state-atom var node-index node event))
-         :can-gain-focus? true))
+                                graph-canvas-height)
+           :mouse-event-handler (fn [node event]
+                                  (label-mouse-event-handler state-atom var node-index node event))
+           :can-gain-focus? true)))
+
+(deftest test-background-click-only-clears-when-not-going-down
+  (let [state-atom (dependable-atom/atom {:selected-index 0
+                                          :selected-var [:example :label]
+                                          :selection-depth 1
+                                          :version 1})]
+    (spring-view-mouse-event-handler state-atom nil
+                                     {:type :mouse-clicked
+                                      :handling-phase :going-down})
+    (is (= 0 (:selected-index @state-atom)))
+    (spring-view-mouse-event-handler state-atom nil
+                                     {:type :mouse-clicked
+                                      :handling-phase :on-target})
+    (is (nil? (:selected-index @state-atom)))))
+
+(deftest test-label-event-handler-is-on-text-leaf
+  (let [state-atom (dependable-atom/atom {:selected-index nil
+                                          :selected-var nil
+                                          :selection-depth 0
+                                          :version 0})
+        label-node (create-label-node state-atom [:example :label] 0 [1.0 1.0 1.0])
+        text-node (first (:children label-node))]
+    (is (fn? (:mouse-event-handler text-node)))
+    (is (= :stop ((:mouse-event-handler text-node) text-node {:type :mouse-clicked})))
+    (is (= 0 (:selected-index @state-atom)))))
 
 (defn- label-layer-make-layout
   [node]
@@ -743,23 +896,27 @@
                                  (:placements node))))
 
 (defn- graph-view-node
-  [state-atom ^floats positions width height version scale]
+  [state-atom ^floats positions visible-node-indices visible-edges
+   width height version scale]
   {:type :dependency-graph
    :width width
    :height height
    :draw-function (fn [graphics node-width node-height node-version node-scale]
-                    (draw-graph! state-atom positions graphics node-width node-height
-                                 node-version node-scale))
+                    (draw-graph! state-atom positions visible-node-indices visible-edges
+                                 graphics node-width node-height node-version node-scale))
    :image-function-parameter-keys [:width :height :version :scale]
    :version version
    :scale scale
    :can-gain-focus? true
-   :mouse-event-handler (fn [_node event] event)})
+   :mouse-event-handler (fn [node event]
+                          (graph-mouse-event-handler state-atom visible-node-indices node event))})
 
 (defn- graph-content
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
-                canvas-width canvas-height selected-index vars edges] :as state} @state-atom
+                canvas-width canvas-height selected-index selection-depth vars edges] :as state} @state-atom
+        visible-nodes (visible-node-indices node-count edges selected-index selection-depth)
+        shown-edges (visible-edges edges visible-nodes)
         ^floats positions (current-position-array state)
         {content-width :width
          content-height :height
@@ -769,7 +926,9 @@
         (graph-content-transform canvas-width canvas-height
                                  positions node-count scale)]
     (if (and settled? positions-array)
-      (let [label-node-indices (sort (labelled-node-indices edges positions label-scale))
+      (let [label-node-indices (->> (labelled-node-indices edges positions label-scale)
+                                    (filter visible-nodes)
+                                    sort)
             placements (mapv (fn [node-index]
                                (let [x (+ (double translate-x)
                                           (* (double (aget positions (int (* 2 node-index))))
@@ -794,11 +953,11 @@
                          :children children
                          :placements placements
                          :make-layout label-layer-make-layout}
-            graph-node (graph-view-node state-atom positions content-width content-height
-                                        version scale)]
+            graph-node (graph-view-node state-atom positions visible-nodes shown-edges
+                                        content-width content-height version scale)]
         (layouts/superimpose graph-node label-layer))
-      (graph-view-node state-atom positions content-width content-height
-                       version scale))))
+      (graph-view-node state-atom positions visible-nodes shown-edges
+                       content-width content-height version scale))))
 
 (defn- spring-scene
   [state-atom]
@@ -836,6 +995,7 @@
                      :meta-down? false
                      :selected-index nil
                      :selected-var nil
+                     :selection-depth 0
                      :scroll-state-atom (dependable-atom/atom
                                          (centered-scroll initial-viewport-width initial-viewport-height
                                                           (:width initial-content) (:height initial-content)))
