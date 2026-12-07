@@ -329,7 +329,12 @@
                          (:x scroll) (:y scroll)
                          canvas-width canvas-height positions node-count)]
       (swap! scroll-state-atom assoc :x new-scroll-x :y new-scroll-y)
-      (swap! state-atom assoc :scale new-scale)
+      ;; Bump the version even when the zoom is already clamped, so the view
+      ;; is rebuilt instead of leaving a stale frame on screen.
+      (swap! state-atom (fn [state]
+                          (-> state
+                              (assoc :scale new-scale)
+                              (update :version inc))))
       :stop)
     event))
 
@@ -340,8 +345,8 @@
 (def ^:private graph-canvas-width 1000)
 (def ^:private graph-canvas-height 1000)
 (def ^:private zoom-factor 1.1)
-(def ^:private minimum-zoom 0.1)
-(def ^:private maximum-zoom 100.0)
+(def ^:private minimum-zoom 1)
+(def ^:private maximum-zoom 200.0)
 
 (def ^:private minimum-label-edge-length 300.0)
 
@@ -388,9 +393,9 @@
 
 (def ^:private graph-padding 60.0)
 (def ^:private graph-node-distance 50)
-(def ^:private simulation-total-iterations 10000)
+(def ^:private simulation-total-iterations 2000)
 (def ^:private simulation-chunk-size 25)
-(def ^:private simulation-target-duration-milliseconds 2000)
+(def ^:private simulation-target-duration-milliseconds 500)
 (def ^:private simulation-front-buffer-count 3)
 (def ^:private animation-wake-up-milliseconds 16)
 (def ^:private settled-chunk-count 3)
