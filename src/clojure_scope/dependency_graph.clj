@@ -12,6 +12,7 @@
    [flow-gl.gui.scene-graph :as scene-graph]
    [flow-gl.gui.visuals :as visuals]
    [fungl.application :as application]
+   [fungl.color :as color]
    [fungl.dependable-atom :as dependable-atom]
    [fungl.layout :as layout]
    [fungl.layout.placing :as placing]
@@ -192,6 +193,54 @@
 
 (defn spring-graph-text [string & [{:keys [color]}]]
   (visuals/text-area string (or color [1.0 1.0 1.0]) spring-graph-font))
+
+(defn- var-namespace
+  [var]
+  (when (vector? var)
+    (first var)))
+
+(defn- var-label
+  [var]
+  (if (vector? var)
+    (str (first var) "/" (second var))
+    (if (or (keyword? var) (symbol? var))
+      (name var)
+      (str var))))
+
+(defn- namespace-colors
+  "Returns a distinct HSLuv hue for each namespace in vars."
+  [vars]
+  (let [namespaces (->> vars
+                        (keep var-namespace)
+                        distinct
+                        sort
+                        vec)
+        namespace-count (count namespaces)]
+    (into {}
+          (map-indexed (fn [index namespace]
+                         [namespace (color/hsluv-to-rgb
+                                     (/ (* 360.0 (double index))
+                                        (double namespace-count))
+                                     0.7
+                                     0.65)]))
+          namespaces)))
+
+(deftest test-var-label
+  (is (= "example.namespace/name" (var-label ["example.namespace" "name"])))
+  (is (= "keyword-name" (var-label :keyword-name))))
+
+(deftest test-namespace-colors
+  (let [colors (namespace-colors [["example.a" "x"]
+                                  ["example.b" "y"]
+                                  ["example.a" "z"]])]
+    (is (= #{"example.a" "example.b"}
+           (set (keys colors))))
+    (is (not= (get colors "example.a")
+              (get colors "example.b")))
+    (is (every? (fn [color-values]
+                  (and (= 3 (count color-values))
+                       (every? number? color-values)))
+                (vals colors)))))
 
 (defn scale-coordinates [scale {:keys [x y]}]
   {:x (* scale x)
@@ -855,7 +904,7 @@
 (defn- create-label-node
   [state-atom var node-index color]
   (layouts/with-margins 10 0 0 10
-    (assoc (visuals/static-text (str (last var))
+    (assoc (visuals/static-text (var-label var)
                                 (or color [1.0 1.0 1.0])
                                 spring-graph-font
                                 graph-canvas-width
@@ -945,7 +994,9 @@
                               node-index
                               (if (= node-index selected-index)
                                 [1.0 0.82 0.3]
-                                [1.0 1.0 1.0])])
+                                (get (:namespace-colors state)
+                                     (var-namespace (nth vars node-index))
+                                     [1.0 1.0 1.0]))])
                            label-node-indices)
             label-layer {:type :label-layer
                          :width content-width
@@ -989,6 +1040,7 @@
                      :version 0
                      :settled? false
                      :vars vars
+                     :namespace-colors (namespace-colors vars)
                      :edges edges
                      :node-count node-count
                      :scale 1.0
