@@ -332,31 +332,9 @@
 
 (def ^:private graph-canvas-width 1000)
 (def ^:private graph-canvas-height 1000)
-(def ^:private graph-content-width 100000)
-(def ^:private graph-content-height 100000)
-(def ^:private graph-content-offset-x (/ (- graph-content-width graph-canvas-width) 2.0))
-(def ^:private graph-content-offset-y (/ (- graph-content-height graph-canvas-height) 2.0))
 (def ^:private zoom-factor 1.1)
 (def ^:private minimum-zoom 0.1)
 (def ^:private maximum-zoom 200.0)
-
-(def ^:private view-cull-margin
-  120.0)
-
-(defn- segment-in-view?
-  [x1 y1 x2 y2 scroll-x scroll-y viewport-width viewport-height margin]
-  (let [window-x1 (+ x1 scroll-x)
-        window-x2 (+ x2 scroll-x)
-        window-y1 (+ y1 scroll-y)
-        window-y2 (+ y2 scroll-y)]
-    (and (<= (min window-x1 window-x2) (+ viewport-width margin))
-         (>= (max window-x1 window-x2) (- margin))
-         (<= (min window-y1 window-y2) (+ viewport-height margin))
-         (>= (max window-y1 window-y2) (- margin)))))
-
-(deftest test-segment-in-view?
-  (is (segment-in-view? 9000 9500 11000 9500 -9500 -9500 1000 1000 120))
-  (is (not (segment-in-view? 20000 500 21000 500 -9500 -9500 1000 1000 120))))
 
 (def ^:private minimum-label-edge-length 1.0)
 
@@ -397,11 +375,9 @@
     [fallback-width fallback-height]))
 
 (defn- centered-scroll
-  [viewport-width viewport-height]
-  {:x (- (/ (double viewport-width) 2.0)
-         (+ graph-content-offset-x (/ graph-canvas-width 2.0)))
-   :y (- (/ (double viewport-height) 2.0)
-         (+ graph-content-offset-y (/ graph-canvas-height 2.0)))})
+  [viewport-width viewport-height content-width content-height]
+  {:x (/ (- (double viewport-width) (double content-width)) 2.0)
+   :y (/ (- (double viewport-height) (double content-height)) 2.0)})
 
 (def ^:private graph-padding 60.0)
 (def ^:private graph-node-distance 50)
@@ -467,54 +443,63 @@
   (is (= [0.0 0.0 0.0 0.0]
          (array-bounds (float-array 0) 0))))
 
-(defn- fit-transform
-  "Returns [scale translate-x translate-y] mapping world coordinates to
-  pixel coordinates with y pointing down, fitting the positions into the
-  canvas."
-  [width height positions node-count zoom]
+(defn- graph-content-transform
+  "Returns a map with the screen scale, translation and content size that
+  fit the graph positions into exactly the content area, with padding."
+  [canvas-width canvas-height positions node-count zoom]
   (let [[minimum-x minimum-y maximum-x maximum-y] (array-bounds positions node-count)
         span-x (max 1.0 (- maximum-x minimum-x))
         span-y (max 1.0 (- maximum-y minimum-y))
-        available-width (max 1.0 (- (double width) (* 2.0 graph-padding)))
-        available-height (max 1.0 (- (double height) (* 2.0 graph-padding)))
+        available-width (max 1.0 (- (double canvas-width) (* 2.0 graph-padding)))
+        available-height (max 1.0 (- (double canvas-height) (* 2.0 graph-padding)))
         fit-scale (min (/ available-width span-x)
                        (/ available-height span-y))
         scale (* fit-scale (double zoom))
-        center-x (/ (+ minimum-x maximum-x) 2.0)
-        center-y (/ (+ minimum-y maximum-y) 2.0)]
-    [scale
-     (- (/ (double width) 2.0) (* center-x scale))
-     (+ (/ (double height) 2.0) (* center-y scale))]))
+        translate-x (- graph-padding (* minimum-x scale))
+        translate-y (+ graph-padding (* maximum-y scale))]
+    {:scale scale
+     :translate-x translate-x
+     :translate-y translate-y
+     :width (max 1.0 (+ (* span-x scale) (* 2.0 graph-padding)))
+     :height (max 1.0 (+ (* span-y scale) (* 2.0 graph-padding)))}))
 
-(deftest test-fit-transform
-  (testing "centers the positions in the canvas and flips y"
+(deftest test-graph-content-transform
+  (testing "fits the positions into the content and flips y"
     (let [positions (float-array [0.0 0.0 10.0 10.0])
-          [scale translate-x translate-y] (fit-transform 200 100 positions 2 1.0)]
+          {:keys [scale translate-x translate-y width height]}
+          (graph-content-transform 1000 1000 positions 2 1.0)]
       (is (pos? scale))
-      (is (< (Math/abs (- (+ translate-x (* 5.0 scale)) 100.0)) 1.0e-6))
-      (is (< (Math/abs (- (- translate-y (* 5.0 scale)) 50.0)) 1.0e-6)))))
+      (is (< (Math/abs (- width 1000.0)) 1.0e-6))
+      (is (< (Math/abs (- height 1000.0)) 1.0e-6))
+      (is (< (Math/abs (- (+ translate-x (* 0.0 scale)) 60.0)) 1.0e-6))
+      (is (< (Math/abs (- (- translate-y (* 10.0 scale)) 60.0)) 1.0e-6))))
+  (testing "fits the graph again when zoomed"
+    (let [positions (float-array [0.0 0.0 10.0 10.0])
+          {:keys [width height]} (graph-content-transform 1000 1000 positions 2 2.0)]
+      (is (< (Math/abs (- width 1880.0)) 1.0e-6))
+      (is (< (Math/abs (- height 1880.0)) 1.0e-6)))))
 
 (defn- clamp-zoom
   [zoom]
   (max minimum-zoom (min maximum-zoom zoom)))
 
 (defn- anchored-zoom
-  [old-scale zoom-multiplier mouse-x mouse-y scroll-x scroll-y
+  [old-zoom zoom-multiplier mouse-x mouse-y scroll-x scroll-y
    canvas-width canvas-height positions node-count]
-  (let [new-scale (clamp-zoom (* old-scale zoom-multiplier))]
+  (let [new-zoom (clamp-zoom (* old-zoom zoom-multiplier))]
     (if (nil? positions)
-      [new-scale scroll-x scroll-y]
-      (let [[old-fit old-translate-x old-translate-y]
-            (fit-transform canvas-width canvas-height positions node-count old-scale)
+      [new-zoom scroll-x scroll-y]
+      (let [{old-scale :scale old-translate-x :translate-x old-translate-y :translate-y}
+            (graph-content-transform canvas-width canvas-height positions node-count old-zoom)
             content-x (- (double mouse-x) (double scroll-x))
             content-y (- (double mouse-y) (double scroll-y))
-            world-x (/ (- content-x (+ graph-content-offset-x old-translate-x)) old-fit)
-            world-y (/ (- (+ graph-content-offset-y old-translate-y) content-y) old-fit)
-            [new-fit new-translate-x new-translate-y]
-            (fit-transform canvas-width canvas-height positions node-count new-scale)
-            new-content-x (+ graph-content-offset-x new-translate-x (* world-x new-fit))
-            new-content-y (- (+ graph-content-offset-y new-translate-y) (* world-y new-fit))]
-        [new-scale
+            world-x (/ (- content-x old-translate-x) old-scale)
+            world-y (/ (- old-translate-y content-y) old-scale)
+            {new-scale :scale new-translate-x :translate-x new-translate-y :translate-y}
+            (graph-content-transform canvas-width canvas-height positions node-count new-zoom)
+            new-content-x (+ new-translate-x (* world-x new-scale))
+            new-content-y (- new-translate-y (* world-y new-scale))]
+        [new-zoom
          (- (double mouse-x) new-content-x)
          (- (double mouse-y) new-content-y)]))))
 
@@ -522,27 +507,27 @@
   (testing "keeps the world point under the mouse in place"
     (let [positions (float-array [0.0 0.0 10.0 10.0])
           node-count 2
-          old-scale 1.0
+          old-zoom 1.0
           mouse-x 700.0
           mouse-y 320.0
-          scroll-x -9000.0
-          scroll-y -9200.0
-          [new-scale new-scroll-x new-scroll-y]
-          (anchored-zoom old-scale 2.0 mouse-x mouse-y scroll-x scroll-y
+          scroll-x -100.0
+          scroll-y -50.0
+          [new-zoom new-scroll-x new-scroll-y]
+          (anchored-zoom old-zoom 2.0 mouse-x mouse-y scroll-x scroll-y
                          1000 1000 positions node-count)
-          [old-fit old-translate-x old-translate-y]
-          (fit-transform 1000 1000 positions node-count old-scale)
+          {old-scale :scale old-translate-x :translate-x old-translate-y :translate-y}
+          (graph-content-transform 1000 1000 positions node-count old-zoom)
           content-x (- mouse-x scroll-x)
           content-y (- mouse-y scroll-y)
-          world-x (/ (- content-x (+ graph-content-offset-x old-translate-x)) old-fit)
-          world-y (/ (- (+ graph-content-offset-y old-translate-y) content-y) old-fit)
-          [new-fit new-translate-x new-translate-y]
-          (fit-transform 1000 1000 positions node-count new-scale)
-          new-content-x (+ graph-content-offset-x new-translate-x (* world-x new-fit))
-          new-content-y (- (+ graph-content-offset-y new-translate-y) (* world-y new-fit))]
+          world-x (/ (- content-x old-translate-x) old-scale)
+          world-y (/ (- old-translate-y content-y) old-scale)
+          {new-scale :scale new-translate-x :translate-x new-translate-y :translate-y}
+          (graph-content-transform 1000 1000 positions node-count new-zoom)
+          new-content-x (+ new-translate-x (* world-x new-scale))
+          new-content-y (- new-translate-y (* world-y new-scale))]
       (is (< (Math/abs (- mouse-x (+ new-content-x new-scroll-x))) 1.0e-6))
       (is (< (Math/abs (- mouse-y (+ new-content-y new-scroll-y))) 1.0e-6))
-      (is (= 2.0 new-scale)))))
+      (is (= 2.0 new-zoom)))))
 
 (defn- draw-arrow!
   [^Path2D$Double line-path ^Path2D$Double head-path x1 y1 x2 y2]
@@ -573,18 +558,14 @@
                 canvas-width canvas-height]
          :as state}
         @state-atom
-        ^floats positions (or positions-array position-array)
-        scroll @(:scroll-state-atom state)
-        [viewport-width viewport-height] (current-viewport-size canvas-width canvas-height)]
+        ^floats positions (or positions-array position-array)]
     (when-not positions-array
       (locking (:position-lock state)
         (copy-positions-to-array! (nth front-segments front-index) position-array node-count)))
     (when (pos? (long node-count))
-      (let [[fit-scale fit-translate-x fit-translate-y] (fit-transform canvas-width canvas-height
-                                                                       positions node-count zoom)
-            scale fit-scale
-            translate-x (+ graph-content-offset-x fit-translate-x)
-            translate-y (+ graph-content-offset-y fit-translate-y)
+      (let [{:keys [scale translate-x translate-y]}
+            (graph-content-transform canvas-width canvas-height
+                                     positions node-count zoom)
             line-path (Path2D$Double.)
             head-path (Path2D$Double.)
             node-shape (Ellipse2D$Double.)
@@ -592,14 +573,11 @@
             screen-y (fn [y] (- (double translate-y) (* (double y) (double scale))))]
 
         (doseq [[from-index to-index] edges]
-          (let [from-x (screen-x (aget positions (int (* 2 from-index))))
-                from-y (screen-y (aget positions (int (inc (* 2 from-index)))))
-                to-x (screen-x (aget positions (int (* 2 to-index))))
-                to-y (screen-y (aget positions (int (inc (* 2 to-index)))))]
-            (when (segment-in-view? from-x from-y to-x to-y
-                                    (:x scroll) (:y scroll)
-                                    viewport-width viewport-height view-cull-margin)
-              (draw-arrow! line-path head-path from-x from-y to-x to-y))))
+          (draw-arrow! line-path head-path
+                       (screen-x (aget positions (int (* 2 from-index))))
+                       (screen-y (aget positions (int (inc (* 2 from-index)))))
+                       (screen-x (aget positions (int (* 2 to-index))))
+                       (screen-y (aget positions (int (inc (* 2 to-index)))))))
         (let [old-clip (.getClip graphics)]
           (try
             (.clipRect graphics 0 0 (int width) (int height))
@@ -608,7 +586,7 @@
             (.setStroke graphics (BasicStroke. 1.5))
             (.draw graphics line-path)
             (.fill graphics head-path)
-            (let [node-diameter 15.0
+            (let [node-diameter 10.0
                   node-radius (/ node-diameter 2)]
               (.setColor graphics node-color)
               (dotimes [node-index node-count]
@@ -710,26 +688,33 @@
          (placing/place-children (:children node)
                                  (:placements node))))
 
+(defn- graph-view-node
+  [state-atom width height version scale]
+  {:type :dependency-graph
+   :width width
+   :height height
+   :draw-function (fn [graphics node-width node-height node-version node-scale]
+                    (draw-graph! state-atom graphics node-width node-height
+                                 node-version node-scale))
+   :image-function-parameter-keys [:width :height :version :scale]
+   :version version
+   :scale scale
+   :can-gain-focus? true
+   :mouse-event-handler (fn [_node event] event)})
+
 (defn- graph-content
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
                 canvas-width canvas-height selected-index vars edges]} @state-atom
-        ^floats positions positions-array
-        graph-node {:type :dependency-graph
-                    :width graph-content-width
-                    :height graph-content-height
-                    :draw-function (fn [graphics width height node-version node-scale]
-                                     (draw-graph! state-atom graphics width height node-version node-scale))
-                    :image-function-parameter-keys [:width :height :version :scale]
-                    :version version
-                    :scale scale
-                    :can-gain-focus? true
-                    :mouse-event-handler (fn [_node event] event)}]
+        ^floats positions positions-array]
     (if (and settled? positions-array)
-      (let [[label-scale translate-x translate-y] (fit-transform canvas-width canvas-height
-                                                                 positions-array node-count scale)
-            translate-x (+ translate-x graph-content-offset-x)
-            translate-y (+ translate-y graph-content-offset-y)
+      (let [{label-scale :scale
+             translate-x :translate-x
+             translate-y :translate-y
+             content-width :width
+             content-height :height}
+            (graph-content-transform canvas-width canvas-height
+                                     positions node-count scale)
             label-node-indices (sort (labelled-node-indices edges positions label-scale))
             placements (mapv (fn [node-index]
                                (let [x (+ (double translate-x)
@@ -750,13 +735,16 @@
                                 [1.0 1.0 1.0])])
                            label-node-indices)
             label-layer {:type :label-layer
-                         :width graph-content-width
-                         :height graph-content-height
+                         :width content-width
+                         :height content-height
                          :children children
                          :placements placements
-                         :make-layout label-layer-make-layout}]
+                         :make-layout label-layer-make-layout}
+            graph-node (graph-view-node state-atom content-width content-height
+                                        version scale)]
         (layouts/superimpose graph-node label-layer))
-      graph-node)))
+      (graph-view-node state-atom graph-canvas-width graph-canvas-height
+                       version scale))))
 
 (defn- spring-scene
   [state-atom]
@@ -776,10 +764,14 @@
                                           (max 1 (* 2 node-count 4))))
                              (range simulation-front-buffer-count))
         [initial-viewport-width initial-viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
+        position-array (float-array (int (element-count node-count)))
+        _ (copy-positions-to-array! (:positions layout) position-array node-count)
+        initial-content (graph-content-transform graph-canvas-width graph-canvas-height
+                                                 position-array node-count 1.0)
         state-atom (dependable-atom/atom
                     {:front-segments front-segments
                      :front-index 0
-                     :position-array (float-array (int (element-count node-count)))
+                     :position-array position-array
                      :positions-array nil
                      :version 0
                      :settled? false
@@ -791,11 +783,13 @@
                      :selected-index nil
                      :selected-var nil
                      :scroll-state-atom (dependable-atom/atom
-                                         (centered-scroll initial-viewport-width initial-viewport-height))
+                                         (centered-scroll initial-viewport-width initial-viewport-height
+                                                          (:width initial-content) (:height initial-content)))
                      :last-window-width initial-viewport-width
                      :last-window-height initial-viewport-height
                      :canvas-width graph-canvas-width
                      :canvas-height graph-canvas-height
+                     :settled-scroll-initialized? false
                      :position-lock (Object.)})]
     (copy-positions! (:positions layout) (nth front-segments 0) node-count)
     (if (pos? node-count)
@@ -807,7 +801,8 @@
              :positions-array (float-array 0)))
     (with-meta
       (fn [_dependency-graph]
-        (let [{:keys [settled? last-window-width last-window-height scroll-state-atom]} @state-atom
+        (let [state @state-atom
+              {:keys [settled? last-window-width last-window-height scroll-state-atom]} state
               [viewport-width viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)]
           (when (and last-window-width
                      (or (not= viewport-width last-window-width)
@@ -820,6 +815,16 @@
             (swap! state-atom assoc
                    :last-window-width viewport-width
                    :last-window-height viewport-height))
+          (when (and settled?
+                     (not (:settled-scroll-initialized? state)))
+            (let [{:keys [width height]}
+                  (graph-content-transform graph-canvas-width graph-canvas-height
+                                           (:positions-array state)
+                                           (:node-count state)
+                                           (:scale state))]
+              (reset! scroll-state-atom
+                      (centered-scroll viewport-width viewport-height width height))
+              (swap! state-atom assoc :settled-scroll-initialized? true)))
           (when-not settled?
             (animation/time!)
             (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
