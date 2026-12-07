@@ -4,6 +4,7 @@
    [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
    [clojure-scope.ui :as ui]
+   [clojure.string :as string]
    [clojure.test :refer [deftest is testing]]
    [flow-gl.graphics.font :as font]
    [flow-gl.gui.animation :as animation]
@@ -1010,14 +1011,34 @@
       (graph-view-node state-atom positions visible-nodes shown-edges
                        content-width content-height version scale))))
 
+(defn- source-code-for-var
+  [var]
+  (when (and var (bound? #'source-by-var))
+    (get (var-get #'source-by-var) var)))
+
+(defn- source-view
+  [state-atom]
+  (let [{:keys [selected-var]} @state-atom
+        source (source-code-for-var selected-var)]
+    (layouts/with-margin 10
+      (layouts/vertically-2 {}
+                            (if source
+                              (for [row (string/split source #"\n")]
+                                (ui/text row))
+                              (ui/text (if selected-var
+                                         (str "No source available for " (var-label selected-var))
+                                         "Select a node to see its source code.")))))))
+
 (defn- spring-scene
   [state-atom]
-  {:type :spring-view
-   :children [[ui/scroll-pane (graph-content state-atom)
-               (:scroll-state-atom @state-atom)]]
-   :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
-   :can-gain-focus? true
-   :mouse-event-handler [spring-view-mouse-event-handler state-atom]})
+  (layouts/vertical-split
+   {:type :spring-view
+    :children [[ui/scroll-pane (graph-content state-atom)
+                (:scroll-state-atom @state-atom)]]
+    :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
+    :can-gain-focus? true
+    :mouse-event-handler [spring-view-mouse-event-handler state-atom]}
+   (source-view state-atom)))
 
 (defn spring-view [dependency-graph]
   (let [{:keys [vars layout edges]} (clodin-spring-layout/graph-layout dependency-graph
@@ -1028,9 +1049,10 @@
                                           (max 1 (* 2 node-count 4))))
                              (range simulation-front-buffer-count))
         [initial-viewport-width initial-viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
+        initial-canvas-height (max 1 (long (quot initial-viewport-height 2)))
         position-array (float-array (int (element-count node-count)))
         _ (copy-positions-to-array! (:positions layout) position-array node-count)
-        initial-content (graph-content-transform graph-canvas-width graph-canvas-height
+        initial-content (graph-content-transform initial-viewport-width initial-canvas-height
                                                  position-array node-count 1.0)
         state-atom (dependable-atom/atom
                     {:front-segments front-segments
@@ -1049,12 +1071,12 @@
                      :selected-var nil
                      :selection-depth 0
                      :scroll-state-atom (dependable-atom/atom
-                                         (centered-scroll initial-viewport-width initial-viewport-height
+                                         (centered-scroll initial-viewport-width initial-canvas-height
                                                           (:width initial-content) (:height initial-content)))
                      :last-window-width initial-viewport-width
                      :last-window-height initial-viewport-height
-                     :canvas-width graph-canvas-width
-                     :canvas-height graph-canvas-height
+                     :canvas-width initial-viewport-width
+                     :canvas-height initial-canvas-height
                      :simulation-running? false
                      :simulation-error nil
                      :layout layout
@@ -1074,19 +1096,27 @@
     (with-meta
       (fn [_dependency-graph]
         (let [state @state-atom
-              {:keys [settled? last-window-width last-window-height scroll-state-atom]} state
-              [viewport-width viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)]
+              {:keys [settled? last-window-width last-window-height scroll-state-atom
+                      canvas-width canvas-height]} state
+              [viewport-width viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
+              new-canvas-width viewport-width
+              new-canvas-height (max 1 (long (quot viewport-height 2)))]
           (when (and last-window-width
                      (or (not= viewport-width last-window-width)
                          (not= viewport-height last-window-height)))
             (swap! scroll-state-atom
                    (fn [scroll]
                      (-> scroll
-                         (update :x + (/ (- (double viewport-width) (double last-window-width)) 2.0))
-                         (update :y + (/ (- (double viewport-height) (double last-window-height)) 2.0)))))
+                         (update :x + (/ (- (double new-canvas-width) (double canvas-width)) 2.0))
+                         (update :y + (/ (- (double new-canvas-height) (double canvas-height)) 2.0)))))
             (swap! state-atom assoc
                    :last-window-width viewport-width
                    :last-window-height viewport-height))
+          (when (or (not= new-canvas-width canvas-width)
+                    (not= new-canvas-height canvas-height))
+            (swap! state-atom assoc
+                   :canvas-width new-canvas-width
+                   :canvas-height new-canvas-height))
           (when-not settled?
             (animation/time!)
             (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
