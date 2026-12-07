@@ -452,7 +452,7 @@
 
 (def ^:private graph-padding 60.0)
 (def ^:private graph-node-distance 50)
-(def ^:private simulation-total-iterations 2000)
+(def ^:private simulation-total-iterations 5000)
 (def ^:private simulation-chunk-size 25)
 (def ^:private simulation-target-duration-milliseconds 500)
 (def ^:private simulation-front-buffer-count 3)
@@ -681,6 +681,11 @@
          (visible-edges [[0 1] [1 2] [2 3]] #{0 1})))
   (is (= [] (visible-edges [[0 1]] #{0}))))
 
+(defn- reset-source-scroll!
+  [state]
+  (when-let [scroll-state-atom (:source-scroll-state-atom state)]
+    (reset! scroll-state-atom {:x 0 :y 0})))
+
 (defn- select-node!
   [state-atom node-index var]
   (swap! state-atom
@@ -690,7 +695,8 @@
                  (assoc state :selected-index node-index
                         :selected-var var
                         :selection-depth 1))
-               (update :version inc)))))
+               (update :version inc))))
+  (reset-source-scroll! @state-atom))
 
 (defn- clear-selection!
   [state-atom]
@@ -702,7 +708,8 @@
                         :selected-var nil
                         :selection-depth 0)
                  (update :version inc))
-             state))))
+             state)))
+  (reset-source-scroll! @state-atom))
 
 (defn- node-index-at-event
   [state visible-node-indices event]
@@ -1031,6 +1038,34 @@
                                                   (:width node)
                                                   (:height node))])))})
 
+(defn- source-content-node
+  [node]
+  (some-> node :children first :children first))
+
+(defn- clamp-source-scroll
+  [scroll viewport-width viewport-height content-width content-height]
+  (let [clamp (fn [value lower-bound]
+                (max (double lower-bound)
+                     (min 0.0 (double value))))
+        lower-x (if (<= (double content-width) (double viewport-width))
+                  0.0
+                  (- (double viewport-width) (double content-width)))
+        lower-y (if (<= (double content-height) (double viewport-height))
+                  0.0
+                  (- (double viewport-height) (double content-height)))]
+    {:x (clamp (:x scroll) lower-x)
+     :y (clamp (:y scroll) lower-y)}))
+
+(deftest test-clamp-source-scroll
+  (is (= {:x 0.0 :y 0.0}
+         (clamp-source-scroll {:x 10 :y -20} 500 500 300 300)))
+  (is (= {:x 0.0 :y 0.0}
+         (clamp-source-scroll {:x 10 :y -20} 500 500 600 300)))
+  (is (= {:x -100.0 :y -50.0}
+         (clamp-source-scroll {:x -1000 :y -1000} 500 500 600 550)))
+  (is (= {:x 0.0 :y 0.0}
+         (clamp-source-scroll {:x -20 :y -20} 500 500 400 400))))
+
 (defn- source-scroll-view
   [scroll-state-atom content]
   (fill-available-area
@@ -1038,16 +1073,40 @@
                                            (:y @scroll-state-atom)
                                            content))
           :mouse-event-handler
-          (fn [_node event]
+          (fn [node event]
             (when (and (= :mouse-wheel-rotated (:type event))
                        (or (= :going-down (:handling-phase event))
                            (= :on-target (:handling-phase event))))
-              (swap! scroll-state-atom
-                     update
-                     (if (:horizontal? event) :x :y)
-                     (fn [value]
-                       (- value (* 10 (:precise-wheel-rotation event))))))
+              (let [content (source-content-node node)
+                    viewport-width (double (or (:width node) 0))
+                    viewport-height (double (or (:height node) 0))
+                    content-width (double (or (:width content) viewport-width))
+                    content-height (double (or (:height content) viewport-height))
+                    amount (* 10 (or (:precise-wheel-rotation event) 0))
+                    scroll (if (:horizontal? event)
+                             (update @scroll-state-atom :x - amount)
+                             (update @scroll-state-atom :y - amount))]
+                (reset! scroll-state-atom
+                        (clamp-source-scroll scroll
+                                             viewport-width
+                                             viewport-height
+                                             content-width
+                                             content-height))))
             event))))
+
+(defn- source-text
+  [row]
+  (visuals/static-text row
+                       [1.0 1.0 1.0]
+                       ui/font
+                       Double/POSITIVE_INFINITY
+                       Double/POSITIVE_INFINITY))
+
+(deftest test-source-text-does-not-wrap
+  (let [long-row (apply str (repeat 300 "x"))
+        text-node (source-text long-row)]
+    (is (= 1 (count (:rows text-node))))
+    (is (not (contains? text-node :adapt-to-space)))))
 
 (defn- source-view
   [state-atom]
@@ -1062,12 +1121,21 @@
                    (layouts/vertically-2 {}
                                          (if source
                                            (for [row (string/split source #"\n")]
-                                             (ui/text row))
-                                           (ui/text (if selected-var
-                                                      (str "No source available for " (var-label selected-var))
-                                                      "Select a node to see its source code.")))))
+                                             (source-text row))
+                                           (when selected-var
+                                             (source-text (str "No source available for "
+                                                               (var-label selected-var)))))))
                   {:fill-width? true
                    :fill-height? true}))))
+
+(deftest test-source-view-has-no-prompt-without-selection
+  (let [state-atom (dependable-atom/atom
+                    {:selected-var nil
+                     :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})})
+        source-node (source-view state-atom)
+        text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
+                           (tree-seq coll? seq source-node))]
+    (is (empty? text-nodes))))
 
 (defn- spring-scene
   [state-atom]
