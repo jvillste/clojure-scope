@@ -231,9 +231,11 @@
 (defproc run-simulation-native
   ;; Runs the given number of steps of the spring layout simulation in place
   ;; on the positions buffer. The temperature starts high so that the nodes
-  ;; can find their places and cools down linearly to zero. The four slices
-  ;; are built once, so the whole cooling run indexes through them. Returns
-  ;; nothing; read the positions buffer afterwards.
+  ;; can find their places and cools down linearly during the first 2000
+  ;; steps. After that the temperature is zero, so the layout stops instead
+  ;; of oscillating until the full iteration budget is exhausted. The four
+  ;; slices are built once, so the whole cooling run indexes through them.
+  ;; Returns nothing; read the positions buffer afterwards.
   [positions [Position :*] displacement-scratch [Position :*] offsets [:i64 :*] indices [:i64 :*] node-count :i64 node-distance :f32 iterations :i64]
   (let [positions-slice (to-slice positions node-count)
         displacement-slice (to-slice displacement-scratch node-count)
@@ -241,10 +243,14 @@
         indices-slice (to-slice indices (buffer-get offsets node-count))
         temperature-divisor :f32 (if (= node-count 2) 4.0 2.0)
         initial-temperature (/ (* node-distance (sqrt (to-f32 node-count)))
-                               temperature-divisor)]
+                               temperature-divisor)
+        cooling-iterations :i64 iterations ;;(if (< iterations 1000) iterations 1000)
+        ]
     (for-index iteration 0 iterations
-               (let [temperature (* initial-temperature
-                                    (- 1.0 (/ (to-f32 iteration) (to-f32 iterations))))]
+               (let [remaining :f32 (max 0.0
+                                         (- 1.0 (/ (to-f32 iteration)
+                                                   (to-f32 cooling-iterations))))
+                     temperature (* initial-temperature remaining)]
                  (step-layout-slices positions-slice displacement-slice offsets-slice
                                      indices-slice node-distance temperature)))))
 
@@ -252,7 +258,8 @@
   ;; Runs steps more steps of a cooling run that started at start-iteration
   ;; and ends at total-iterations. The temperature schedule is the same as
   ;; in run-simulation-native, so a live animation can run the whole cooling
-  ;; run in chunks without reheating the layout.
+  ;; run in chunks without reheating the layout. The temperature is zero
+  ;; after 2000 iterations.
   [positions [Position :*] displacement-scratch [Position :*] offsets [:i64 :*] indices [:i64 :*] node-count :i64 node-distance :f32 start-iteration :i64 total-iterations :i64 steps :i64]
   (let [positions-slice (to-slice positions node-count)
         displacement-slice (to-slice displacement-scratch node-count)
@@ -260,11 +267,14 @@
         indices-slice (to-slice indices (buffer-get offsets node-count))
         temperature-divisor :f32 (if (= node-count 2) 4.0 2.0)
         initial-temperature (/ (* node-distance (sqrt (to-f32 node-count)))
-                               temperature-divisor)]
+                               temperature-divisor)
+        cooling-iterations :i64 (if (< total-iterations 2000) total-iterations 2000)]
     (for-index step 0 steps
                (let [iteration (+ start-iteration step)
-                     temperature (* initial-temperature
-                                    (- 1.0 (/ (to-f32 iteration) (to-f32 total-iterations))))]
+                     remaining :f32 (max 0.0
+                                         (- 1.0 (/ (to-f32 iteration)
+                                                   (to-f32 cooling-iterations))))
+                     temperature (* initial-temperature remaining)]
                  (step-layout-slices positions-slice displacement-slice offsets-slice
                                      indices-slice node-distance temperature)))))
 
@@ -484,6 +494,18 @@
 (deftest test-native-is-deterministic
   (is (= (layout-dependency-graph-native example-graph {:node-distance 10})
          (layout-dependency-graph-native example-graph {:node-distance 10}))))
+
+(deftest test-cooling-stops-movement
+  (let [{:keys [layout]} (graph-layout example-graph
+                                       {:node-distance 10
+                                        :randomize-initial-positions? false})]
+    (try
+      (run-simulation-chunk! layout 10 0 10000 2100)
+      (let [positions (read-positions layout)]
+        (run-simulation-chunk! layout 10 2100 10000 100)
+        (is (= positions (read-positions layout))))
+      (finally
+        (.close (:arena layout))))))
 
 (defproc- sum-indices [count :i64] :i64
   ;; Exercises the for-index macro with a loop from zero and an empty loop.

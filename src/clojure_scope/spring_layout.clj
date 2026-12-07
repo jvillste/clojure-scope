@@ -10,6 +10,9 @@
 (def ^:private layout-gravity
   0.01)
 
+(def ^:private cooling-iteration-count
+  2000)
+
 (defn- dependency-graph-vars
   "returns the vars in the dependency graph in the order they first appear"
   [dependency-graph]
@@ -322,12 +325,15 @@
 (defn- run-simulation
   "returns the positions after the given number of simulation steps. The
   temperature starts high so that the nodes can find their places and cools
-  down linearly to zero."
+  down linearly during the first cooling-iteration-count steps. After that
+  the temperature is zero, so the layout stops moving instead of oscillating
+  until a much larger iteration budget is exhausted."
   [positions neighbours node-distance iterations]
   (let [node-count (count positions)
         initial-temperature (/ (* node-distance
                                   (Math/sqrt node-count))
-                               (if (= 2 node-count) 4.0 2.0))]
+                               (if (= 2 node-count) 4.0 2.0))
+        cooling-iterations (max 1 (min iterations cooling-iteration-count))]
     (loop [iteration 0
            positions positions]
       (if (>= iteration iterations)
@@ -337,9 +343,17 @@
                             neighbours
                             node-distance
                             (* initial-temperature
-                               (- 1.0
-                                  (/ (double iteration)
-                                     iterations)))))))))
+                               (max 0.0
+                                    (- 1.0
+                                       (/ (double iteration)
+                                          cooling-iterations))))))))))
+
+(deftest test-run-simulation-stops-after-cooling
+  (let [positions [[0.0 0.0] [100.0 0.0]]
+        neighbours [[1] [0]]
+        cooled (run-simulation positions neighbours 10 cooling-iteration-count)
+        later (run-simulation positions neighbours 10 (* 2 cooling-iteration-count))]
+    (is (= cooled later))))
 
 (defn layout-dependency-graph
   "Uses simulated springs, to return coordinates for the nodes in a

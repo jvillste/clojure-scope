@@ -390,7 +390,7 @@
 (def ^:private graph-node-distance 50)
 (def ^:private simulation-total-iterations 10000)
 (def ^:private simulation-chunk-size 25)
-(def ^:private simulation-target-duration-milliseconds 30000)
+(def ^:private simulation-target-duration-milliseconds 2000)
 (def ^:private simulation-front-buffer-count 3)
 (def ^:private animation-wake-up-milliseconds 16)
 (def ^:private settled-chunk-count 3)
@@ -892,7 +892,7 @@
 
 (defn spring-view-demo []
   (analyze!)
-  [spring-view (take 5 (:dependency-graph analysis #_core-analysis))])
+  [spring-view (:dependency-graph analysis #_core-analysis)])
 
 #_(application/def-start tagging-view-demo)
 (application/def-start spring-view-demo)
