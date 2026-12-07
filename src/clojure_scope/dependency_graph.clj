@@ -338,7 +338,7 @@
 (def ^:private graph-content-offset-y (/ (- graph-content-height graph-canvas-height) 2.0))
 (def ^:private zoom-factor 1.1)
 (def ^:private minimum-zoom 0.1)
-(def ^:private maximum-zoom 100.0)
+(def ^:private maximum-zoom 200.0)
 
 (def ^:private view-cull-margin
   120.0)
@@ -358,7 +358,7 @@
   (is (segment-in-view? 9000 9500 11000 9500 -9500 -9500 1000 1000 120))
   (is (not (segment-in-view? 20000 500 21000 500 -9500 -9500 1000 1000 120))))
 
-(def ^:private minimum-label-edge-length 500.0)
+(def ^:private minimum-label-edge-length 1.0)
 
 (defn- labelled-node-indices
   "Returns the node indices that are endpoints of at least one edge whose
@@ -376,11 +376,16 @@
         (or edges [])))
 
 (deftest test-labelled-node-indices
-  (let [positions (float-array [0.0 0.0 10.0 0.0 200.0 0.0])]
+  (let [short-length (/ minimum-label-edge-length 2.0)
+        long-length (* minimum-label-edge-length 2.0)
+        positions (float-array [0.0 0.0
+                                short-length 0.0
+                                (+ short-length long-length) 0.0])
+        zoomed-out-scale (/ short-length long-length)]
     (is (= #{1 2}
            (labelled-node-indices [[0 1] [1 2]] positions 1.0)))
     (is (= #{}
-           (labelled-node-indices [[0 1] [1 2]] positions 0.1)))
+           (labelled-node-indices [[0 1] [1 2]] positions zoomed-out-scale)))
     (is (= #{}
            (labelled-node-indices [] positions 1.0)))))
 
@@ -701,12 +706,9 @@
 
 (defn- label-layer-make-layout
   [node]
-  (update node :children
-          (fn [children]
-            (mapv (fn [child [x y]]
-                    (placing/place-child child x y (:width child) (:height child)))
-                  children
-                  (:placements node)))))
+  (assoc node :children
+         (placing/place-children (:children node)
+                                 (:placements node))))
 
 (defn- graph-content
   [state-atom]
@@ -714,7 +716,6 @@
                 canvas-width canvas-height selected-index vars edges]} @state-atom
         ^floats positions positions-array
         graph-node {:type :dependency-graph
-                    :cache-image? false
                     :width graph-content-width
                     :height graph-content-height
                     :draw-function (fn [graphics width height node-version node-scale]
@@ -740,28 +741,26 @@
                                  [(+ x 6.0) (- y 10.0)]))
                              label-node-indices)
             children (mapv (fn [node-index]
-                             (create-label-node state-atom
-                                                (nth vars node-index)
-                                                node-index
-                                                (if (= node-index selected-index)
-                                                  [1.0 0.82 0.3]
-                                                  [1.0 1.0 1.0])))
+                             [create-label-node
+                              state-atom
+                              (nth vars node-index)
+                              node-index
+                              (if (= node-index selected-index)
+                                [1.0 0.82 0.3]
+                                [1.0 1.0 1.0])])
                            label-node-indices)
             label-layer {:type :label-layer
-                         :cache-image? false
                          :width graph-content-width
                          :height graph-content-height
                          :children children
                          :placements placements
                          :make-layout label-layer-make-layout}]
-        (assoc (layouts/superimpose graph-node label-layer)
-               :cache-image? false))
+        (layouts/superimpose graph-node label-layer))
       graph-node)))
 
 (defn- spring-scene
   [state-atom]
   {:type :spring-view
-   :cache-image? false
    :children [[ui/scroll-pane (graph-content state-atom)
                (:scroll-state-atom @state-atom)]]
    :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
