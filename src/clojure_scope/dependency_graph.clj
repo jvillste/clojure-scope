@@ -1151,14 +1151,15 @@
 
 (defn- spring-scene
   [state-atom]
-  (layouts/vertical-split
-   {:type :spring-view
-    :children [[ui/scroll-pane (graph-content state-atom)
-                (:scroll-state-atom @state-atom)]]
-    :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
-    :can-gain-focus? true
-    :mouse-event-handler [spring-view-mouse-event-handler state-atom]}
-   (source-view state-atom)))
+  (let [graph-scene {:type :spring-view
+                     :children [[ui/scroll-pane (graph-content state-atom)
+                                 (:scroll-state-atom @state-atom)]]
+                     :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
+                     :can-gain-focus? true
+                     :mouse-event-handler [spring-view-mouse-event-handler state-atom]}]
+    (if (:selected-var @state-atom)
+      (layouts/vertical-split graph-scene (source-view state-atom))
+      graph-scene)))
 
 (defn spring-view [dependency-graph]
   (let [{:keys [vars layout edges]} (clodin-spring-layout/graph-layout dependency-graph
