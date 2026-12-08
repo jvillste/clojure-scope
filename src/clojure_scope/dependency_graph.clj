@@ -190,7 +190,9 @@
                                               (->> (:var-definitions analysis)
                                                    (map clojure-scope/var-definition-to-var)))))
 
-(def spring-graph-font (font/create-by-name "CourierNewPSMT" 50))
+(def font-size 50)
+(def spring-graph-font (font/create-by-name "CourierNewPSMT" font-size))
+(def small-spring-graph-font (font/create-by-name "CourierNewPSMT" (int (* 0.6 font-size))))
 
 (defn spring-graph-text [string & [{:keys [color]}]]
   (visuals/text-area string (or color [1.0 1.0 1.0]) spring-graph-font))
@@ -909,17 +911,26 @@
     (is (nil? (:selected-index @state-atom)))
     (is (= 0 (:selection-depth @state-atom)))))
 
+(defn- text [text color font]
+  (visuals/static-text text
+                       color
+                       font
+                       Double/POSITIVE_INFINITY
+                       Double/POSITIVE_INFINITY))
+
 (defn- create-label-node
   [state-atom var node-index color]
-  (layouts/with-margins 10 0 0 10
-    (assoc (visuals/static-text (var-label var)
-                                (or color [1.0 1.0 1.0])
-                                spring-graph-font
-                                Double/POSITIVE_INFINITY
-                                Double/POSITIVE_INFINITY)
-           :mouse-event-handler (fn [node event]
-                                  (label-mouse-event-handler state-atom var node-index node event))
-           :can-gain-focus? true)))
+  (let [mouse-event-handler (fn [node event]
+                              (label-mouse-event-handler state-atom var node-index node event))
+        label-text (fn [string font]
+                     (assoc (text string color font)
+                            :mouse-event-handler mouse-event-handler
+                            :can-gain-focus? true))]
+    (assoc (layouts/with-margins 10 0 0 10
+             (layouts/vertically-2 {}
+                                   (label-text (str (second var)) spring-graph-font)
+                                   (label-text (str (first var)) small-spring-graph-font)))
+           :local-id var)))
 
 (deftest test-label-text-does-not-wrap
   (let [state-atom (dependable-atom/atom {:selected-index nil
@@ -930,8 +941,12 @@
                                       ["example.namespace" (apply str (repeat 300 "x"))]
                                       0
                                       [1.0 1.0 1.0])
-        text-node (first (:children label-node))]
-    (is (= 1 (count (:rows text-node))))))
+        text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
+                           (tree-seq coll? seq label-node))]
+    (is (= 2 (count text-nodes)))
+    (is (every? #(= 1 (count (:rows %))) text-nodes))
+    (is (= ["example.namespace" (apply str (repeat 300 "x"))]
+           (:local-id label-node)))))
 
 (deftest test-background-click-only-clears-when-not-going-down
   (let [state-atom (dependable-atom/atom {:selected-index 0
@@ -953,10 +968,12 @@
                                           :selection-depth 0
                                           :version 0})
         label-node (create-label-node state-atom [:example :label] 0 [1.0 1.0 1.0])
-        text-node (first (:children label-node))]
+        text-node (first (filter #(= :flow-gl.gui.visuals/text-area (:type %))
+                                 (tree-seq coll? seq label-node)))]
     (is (fn? (:mouse-event-handler text-node)))
     (is (= :stop ((:mouse-event-handler text-node) text-node {:type :mouse-clicked})))
-    (is (= 0 (:selected-index @state-atom)))))
+    (is (= 0 (:selected-index @state-atom)))
+    (is (= [:example :label] (:local-id label-node)))))
 
 (defn- label-layer-make-layout
   [node]
