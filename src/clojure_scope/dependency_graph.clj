@@ -190,9 +190,9 @@
                                               (->> (:var-definitions analysis)
                                                    (map clojure-scope/var-definition-to-var)))))
 
-(def font-size 50)
-(def spring-graph-font (font/create-by-name "CourierNewPSMT" font-size))
-(def small-spring-graph-font (font/create-by-name "CourierNewPSMT" (int (* 0.6 font-size))))
+(do (def font-size 40)
+    (def spring-graph-font (font/create-by-name "CourierNewPSMT" font-size))
+    (def small-spring-graph-font (font/create-by-name "CourierNewPSMT" (int (* 0.6 font-size)))))
 
 (defn spring-graph-text [string & [{:keys [color]}]]
   (visuals/text-area string (or color [1.0 1.0 1.0]) spring-graph-font))
@@ -1012,8 +1012,8 @@
         (graph-content-transform canvas-width canvas-height
                                  positions node-count scale)]
     (if (and settled? positions-array)
-      (let [label-node-indices (->> #_(labelled-node-indices edges positions label-scale)
-                                (range node-count)
+      (let [label-node-indices (->> (labelled-node-indices edges positions label-scale)
+                                    #_(range node-count)
                                     (filter visible-nodes)
                                     sort)
             placements (mapv (fn [node-index]
@@ -1268,8 +1268,8 @@
           (spring-scene state-atom)))
       {::state-atom state-atom})))
 
-(defn analyze! []
-  (def clj-kondo-analysis (clojure-scope/clj-kondo-analysis "src"
+(defn analyze! [source-directory]
+  (def clj-kondo-analysis (clojure-scope/clj-kondo-analysis source-directory
                                                             {:clj-kondo-config {:lint-as {'promesa.core/let 'clojure.core/let}}}))
   (def analysis (clojure-scope/analysis clj-kondo-analysis))
 
@@ -1287,7 +1287,8 @@
   [tagging-view analysis])
 
 (defn spring-view-demo []
-  (analyze!)
+  (analyze! "src"
+            #_"/Users/jukka/src/mappa/src")
   [spring-view (:dependency-graph analysis #_core-analysis)])
 
 #_(application/def-start tagging-view-demo)
