@@ -943,7 +943,7 @@
                                       [1.0 1.0 1.0])
         text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                            (tree-seq coll? seq label-node))]
-    (is (= 2 (count text-nodes)))
+    (is (= 1 (count text-nodes)))
     (is (every? #(= 1 (count (:rows %))) text-nodes))
     (is (= ["example.namespace" (apply str (repeat 300 "x"))]
            (:local-id label-node)))))
@@ -1012,7 +1012,8 @@
         (graph-content-transform canvas-width canvas-height
                                  positions node-count scale)]
     (if (and settled? positions-array)
-      (let [label-node-indices (->> (labelled-node-indices edges positions label-scale)
+      (let [label-node-indices (->> #_(labelled-node-indices edges positions label-scale)
+                                (range node-count)
                                     (filter visible-nodes)
                                     sort)
             placements (mapv (fn [node-index]
@@ -1022,7 +1023,8 @@
                                      y (- (double translate-y)
                                           (* (double (aget positions (int (inc (* 2 node-index)))))
                                              (double label-scale)))]
-                                 [(+ x 6.0) (- y 10.0)]))
+                                 [(Math/round (+ x 6.0))
+                                  (Math/round (- y 10.0))]))
                              label-node-indices)
             children (mapv (fn [node-index]
                              [create-label-node
@@ -1040,6 +1042,10 @@
                          :height content-height
                          :children children
                          :placements placements
+                         :available-area-for-children (fn [label-layer _available-width _available-height]
+                                                        (repeat (count (:children label-layer))
+                                                                {:available-width 10000
+                                                                 :available-height 10000}))
                          :make-layout label-layer-make-layout}
             graph-node (graph-view-node state-atom positions visible-nodes shown-edges
                                         content-width content-height version scale)]
