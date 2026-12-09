@@ -1103,13 +1103,9 @@
         (graph-content-transform canvas-width canvas-height
                                  positions node-count scale)]
     (if (and settled? positions-array)
-      (let [label-node-indices (if selected-tag-id
-                                 (sort visible-nodes)
-                                 (->> (concat (labelled-node-indices edges positions label-scale)
-                                              (tag/tagged-node-indices vars tag-associations))
-                                      (filter visible-nodes)
-                                      distinct
-                                      sort))
+      (let [label-node-indices (->> (labelled-node-indices edges positions label-scale)
+                                    (filter visible-nodes)
+                                    sort)
             tag-colors-by-id (tag/tag-colors tags)
             placements (mapv (fn [node-index]
                                (let [x (+ (double translate-x)

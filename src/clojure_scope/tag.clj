@@ -121,22 +121,6 @@
     (is (= #{2} (tag-var-indices vars associations 2)))
     (is (= #{} (tag-var-indices vars associations 3)))))
 
-(defn tagged-node-indices
-  "Returns the indices of the vars that have at least one tag."
-  [vars tag-associations]
-  (into #{}
-        (keep-indexed (fn [index var]
-                        (when (seq (get tag-associations var))
-                          index)))
-        vars))
-
-(deftest test-tagged-node-indices
-  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
-        associations {["example.a" "y"] #{1}
-                      ["example.b" "z"] #{1 2}}]
-    (is (= #{1 2} (tagged-node-indices vars associations)))
-    (is (= #{} (tagged-node-indices vars {})))))
-
 (defn- update-label
   [tags tag-id label]
   (mapv (fn [tag]
