@@ -6,6 +6,7 @@
             [clojure-scope.crossing-minimization]
             [clojure-scope.dependency-graph]
             [clojure-scope.tag]
+            [clojure-scope.text-editor]
             [clojure-scope.clodin-spring-layout]
             [clojure-scope.core]
             [clojure.test :as test]))
@@ -19,6 +20,7 @@
                                              'clojure-scope.core
                                              'clojure-scope.dependency-graph
                                              'clojure-scope.tag
+                                             'clojure-scope.text-editor
                                              'clojure-scope.clodin-spring-layout)]
     (when (pos? (+ fail error))
       (System/exit 1))))

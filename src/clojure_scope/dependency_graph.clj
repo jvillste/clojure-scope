@@ -331,52 +331,40 @@
 
 (declare restart-simulation! clear-selection!)
 
-(defn- edit-tag-label-if-editing
-  "Lets the tag label editor consume the event when a tag label is being
-  edited. Returns the event when the editor ignored it."
-  [state-atom event]
-  (if (and (= :key-pressed (:type event))
-           (:editing-tag-id @state-atom))
-    (tag/apply-label-edit-event! state-atom event)
+(defn spring-view-keyboard-event-handler [state-atom _node event]
+  (cond
+    (and (= :key-pressed (:type event))
+         (= :escape (:key event))
+         (not= :descent (:phase event)))
+    (do
+      (clear-selection! state-atom)
+      :stop-propagation)
+
+    (and (= :key-pressed (:type event))
+         (= :space (:key event))
+         (not (:is-auto-repeat event))
+         (not (:handled? event)))
+    (do
+      (restart-simulation! state-atom)
+      event)
+
+    (and (= :key-pressed (:type event))
+         (= :meta (:key event)))
+    (do
+      (swap! state-atom assoc :meta-down? true)
+      event)
+
+    (and (= :key-released (:type event))
+         (= :meta (:key event)))
+    (do
+      (swap! state-atom assoc :meta-down? false)
+      event)
+
+    :else
     event))
 
-(defn spring-view-keyboard-event-handler [state-atom _node event]
-  (let [event-after-tag-label-editing (edit-tag-label-if-editing state-atom event)]
-    (if (not= event-after-tag-label-editing event)
-      event-after-tag-label-editing
-      (cond
-        (and (= :key-pressed (:type event))
-             (= :escape (:key event)))
-        (do
-          (clear-selection! state-atom)
-          :stop-propagation)
-
-        (and (= :key-pressed (:type event))
-             (= :space (:key event))
-             (not (:is-auto-repeat event)))
-        (do
-          (restart-simulation! state-atom)
-          event)
-
-        (and (= :key-pressed (:type event))
-             (= :meta (:key event)))
-        (do
-          (swap! state-atom assoc :meta-down? true)
-          event)
-
-        (and (= :key-released (:type event))
-             (= :meta (:key event)))
-        (do
-          (swap! state-atom assoc :meta-down? false)
-          event)
-
-        :else
-        event))))
-
-(deftest test-meta-key-tracking-while-editing-a-tag-label
+(deftest test-meta-key-tracking
   (let [state-atom (dependable-atom/atom {:meta-down? false
-                                          :editing-tag-id 0
-                                          :editing-tag-label "label"
                                           :version 0})]
     (spring-view-keyboard-event-handler state-atom
                                         nil
@@ -389,31 +377,40 @@
                                          :key :meta})
     (is (not (:meta-down? @state-atom)))))
 
-(deftest test-character-keys-go-to-the-tag-label-editor
-  (let [state-atom (dependable-atom/atom {:meta-down? false
-                                          :editing-tag-id 0
-                                          :editing-tag-label "lab"
-                                          :version 0})]
-    (is (= :stop-propagation
-           (spring-view-keyboard-event-handler state-atom
-                                               nil
-                                               {:type :key-pressed
-                                                :character \e})))
-    (is (= "labe" (:editing-tag-label @state-atom)))))
-
-(deftest test-escape-cancels-tag-label-editing-before-clearing-the-selection
+(deftest test-escape-is-not-handled-during-the-descent
   (let [state-atom (dependable-atom/atom {:selected-index 1
                                           :selected-var ["example" "var"]
-                                          :editing-tag-id 0
-                                          :editing-tag-label "label"
+                                          :version 0})
+        escape-event {:type :key-pressed
+                      :key :escape}]
+    (testing "lets a focused child handle the escape first"
+      (is (= (assoc escape-event :phase :descent)
+             (spring-view-keyboard-event-handler state-atom
+                                                 nil
+                                                 (assoc escape-event
+                                                        :phase :descent))))
+      (is (= 1 (:selected-index @state-atom))))
+    (testing "clears the selection when the event is not consumed"
+      (is (= :stop-propagation
+             (spring-view-keyboard-event-handler state-atom
+                                                 nil
+                                                 (assoc escape-event
+                                                        :phase :ascent))))
+      (is (nil? (:selected-index @state-atom))))))
+
+(deftest test-space-does-not-restart-the-simulation-when-a-child-handled-it
+  (let [state-atom (dependable-atom/atom {:simulation-running? true
+                                          :layout {:node-count 0}
                                           :version 0})]
-    (is (= :stop-propagation
-           (spring-view-keyboard-event-handler state-atom
-                                               nil
-                                               {:type :key-pressed
-                                                :key :escape})))
-    (is (nil? (:editing-tag-id @state-atom)))
-    (is (= 1 (:selected-index @state-atom)))))
+    (testing "does not restart when a focused child handled the space"
+      (is (= {:type :key-pressed
+              :key :space
+              :handled? true}
+             (spring-view-keyboard-event-handler state-atom
+                                                 nil
+                                                 {:type :key-pressed
+                                                  :key :space
+                                                  :handled? true}))))))
 
 (declare anchored-zoom zoom-factor current-position-array)
 

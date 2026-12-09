@@ -3,8 +3,10 @@
   a label. The vars associated with a tag are stored in the :tag-associations
   map of the application state, from a var to the set of its tag ids."
   (:require
+   [clojure-scope.text-editor :as text-editor]
    [clojure.string :as string]
    [clojure.test :refer [deftest is testing]]
+   [flow-gl.gui.keyboard :as keyboard]
    [flow-gl.gui.visuals :as visuals]
    [fungl.color :as color]
    [fungl.dependable-atom :as dependable-atom]
@@ -21,7 +23,6 @@
 (def ^:private chip-corner-arc-radius 8)
 (def ^:private add-button-margin 8)
 (def ^:private add-button-color [0.45 0.45 0.55])
-(def ^:private editing-caret "|")
 
 (defn initial-state
   "Returns the tag related part of the application state."
@@ -30,16 +31,14 @@
    :next-tag-id 0
    :tag-associations {}
    :selected-tag-id nil
-   :editing-tag-id nil
-   :editing-tag-label nil})
+   :editing-tag-id nil})
 
 (deftest test-initial-state
   (is (= #{:tags
            :next-tag-id
            :tag-associations
            :selected-tag-id
-           :editing-tag-id
-           :editing-tag-label}
+           :editing-tag-id}
          (set (keys (initial-state)))))
   (is (empty? (:tags (initial-state))))
   (is (= {} (:tag-associations (initial-state)))))
@@ -85,20 +84,6 @@
     (is (every? (fn [[selected-value unselected-value]]
                   (< unselected-value selected-value))
                 (map vector selected-color unselected-color)))))
-
-(defn- display-label
-  [tag editing-tag-id editing-tag-label]
-  (if (and (= (:id tag) editing-tag-id)
-           editing-tag-label)
-    editing-tag-label
-    (:label tag)))
-
-(deftest test-display-label
-  (let [tag {:id 3 :label "old label"}]
-    (is (= "old label" (display-label tag nil nil)))
-    (is (= "old label" (display-label tag 3 nil)))
-    (is (= "new label" (display-label tag 3 "new label")))
-    (is (= "old label" (display-label tag 4 "new label")))))
 
 (defn toggle-association
   [tag-associations var tag-id]
@@ -160,143 +145,102 @@
             tag))
         tags))
 
-(defn- label-edit-result
-  "Returns the label after the event and a status of :edited, :finished,
-  :cancelled or :ignored."
-  [label event]
-  (cond
-    (not= :key-pressed (:type event))
-    {:label label :status :ignored}
+(deftest test-update-label
+  (is (= [{:id 0 :label "old"}
+          {:id 1 :label "new"}]
+         (update-label [{:id 0 :label "old"}
+                        {:id 1 :label "old"}]
+                       1
+                       "new"))))
 
-    (= :escape (:key event))
-    {:label label :status :cancelled}
+(defn- editor-local-id
+  "Returns the local id of the text editor of the tag."
+  [tag-id]
+  [:tag-editor tag-id])
 
-    (= :enter (:key event))
-    {:label label :status :finished}
+(deftest test-editor-local-id
+  (is (= [:tag-editor 3] (editor-local-id 3))))
 
-    (= :back-space (:key event))
-    {:label (subs label 0 (max 0 (dec (count label))))
-     :status :edited}
+(defn- commit-label!
+  "Takes the edited label into use and stops the editing. A blank label keeps
+  the old label."
+  [state-atom tag-id label]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc :tags (if (string/blank? label)
+                              (:tags state)
+                              (update-label (:tags state) tag-id label)))
+               (assoc :editing-tag-id nil)
+               (update :version inc)))))
 
-    (and (:character event)
-         (not (:control? event))
-         (not (:alt? event))
-         (not (:meta? event))
-         (not (Character/isISOControl (char (:character event)))))
-    {:label (str label (:character event))
-     :status :edited}
-
-    :else
-    {:label label :status :ignored}))
-
-(deftest test-label-edit-result
-  (testing "appends characters"
-    (is (= {:label "new tag" :status :edited}
-           (label-edit-result "new ta" {:type :key-pressed
-                                        :character \g}))))
-  (testing "removes the last character on back space"
-    (is (= {:label "new ta" :status :edited}
-           (label-edit-result "new tag" {:type :key-pressed
-                                         :key :back-space})))
-    (is (= {:label "" :status :edited}
-           (label-edit-result "" {:type :key-pressed
-                                  :key :back-space}))))
-  (testing "finishes on enter and cancels on escape"
-    (is (= :finished (:status (label-edit-result "label" {:type :key-pressed
-                                                          :key :enter}))))
-    (is (= :cancelled (:status (label-edit-result "label" {:type :key-pressed
-                                                           :key :escape})))))
-  (testing "ignores characters with modifiers and non key pressed events"
-    (is (= :ignored (:status (label-edit-result "label" {:type :key-pressed
-                                                         :character \a
-                                                         :control? true}))))
-    (is (= :ignored (:status (label-edit-result "label" {:type :key-released
-                                                         :character \a}))))))
-
-(defn apply-label-edit-event!
-  "Applies a keyboard event to the tag label that is being edited. Returns
-  :stop-propagation when the event was consumed."
-  [state-atom event]
-  (let [{:keys [editing-tag-id editing-tag-label]} @state-atom
-        {:keys [label status]} (label-edit-result editing-tag-label event)]
-    (case status
-      :ignored
-      event
-
-      :edited
-      (do
-        (swap! state-atom
-               (fn [state]
-                 (-> state
-                     (assoc :editing-tag-label label)
-                     (update :version inc))))
-        :stop-propagation)
-
-      :finished
-      (do
-        (swap! state-atom
-               (fn [state]
-                 (-> state
-                     (assoc :tags (if (string/blank? label)
-                                    (:tags state)
-                                    (update-label (:tags state)
-                                                  editing-tag-id
-                                                  label)))
-                     (assoc :editing-tag-id nil
-                            :editing-tag-label nil)
-                     (update :version inc))))
-        :stop-propagation)
-
-      :cancelled
-      (do
-        (swap! state-atom
-               (fn [state]
-                 (-> state
-                     (assoc :editing-tag-id nil
-                            :editing-tag-label nil)
-                     (update :version inc))))
-        :stop-propagation))))
-
-(deftest test-apply-label-edit-event
-  (testing "finishes editing by renaming the tag"
+(deftest test-commit-label
+  (testing "takes the edited label into use"
     (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "old"}]
                                             :editing-tag-id 0
-                                            :editing-tag-label "new"
                                             :version 0})]
-      (is (= :stop-propagation
-             (apply-label-edit-event! state-atom {:type :key-pressed
-                                                  :key :enter})))
+      (commit-label! state-atom 0 "new")
       (is (= [{:id 0 :label "new"}] (:tags @state-atom)))
       (is (nil? (:editing-tag-id @state-atom)))))
-  (testing "cancels editing without renaming the tag"
+  (testing "keeps the old label when the new label is blank"
     (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "old"}]
                                             :editing-tag-id 0
-                                            :editing-tag-label "new"
                                             :version 0})]
-      (is (= :stop-propagation
-             (apply-label-edit-event! state-atom {:type :key-pressed
-                                                  :key :escape})))
+      (commit-label! state-atom 0 "  ")
       (is (= [{:id 0 :label "old"}] (:tags @state-atom)))
       (is (nil? (:editing-tag-id @state-atom))))))
 
-(defn- add-tag!
-  "Adds a tag with the default label, associates it with the selected var and
-  starts editing its label."
+(defn- cancel-label-editing!
   [state-atom]
   (swap! state-atom
          (fn [state]
-           (let [{:keys [next-tag-id selected-var]} state
-                 tag-id (long (or next-tag-id 0))]
+           (-> state
+               (assoc :editing-tag-id nil)
+               (update :version inc)))))
+
+(deftest test-cancel-label-editing
+  (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "old"}]
+                                          :editing-tag-id 0
+                                          :version 0})]
+    (cancel-label-editing! state-atom)
+    (is (= [{:id 0 :label "old"}] (:tags @state-atom)))
+    (is (nil? (:editing-tag-id @state-atom)))))
+
+(defn- start-label-editing!
+  "Starts editing the label of the tag and focuses the text editor of the tag
+  in the next scene graph."
+  [state-atom tag-id]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc :editing-tag-id tag-id)
+               (update :version inc))))
+  (text-editor/focus! (editor-local-id tag-id)))
+
+(deftest test-start-label-editing
+  (with-bindings (keyboard/state-bindings)
+    (let [state-atom (dependable-atom/atom {:editing-tag-id nil
+                                            :version 0})]
+      (start-label-editing! state-atom 3)
+      (is (= 3 (:editing-tag-id @state-atom)))
+      (is (= 1 (count (:next-scene-graph-handlers @keyboard/state-atom)))))))
+
+(defn- add-tag!
+  "Adds a tag with the default label and associates it with the selected var.
+  Returns the id of the new tag."
+  [state-atom]
+  (let [tag-id (long (or (:next-tag-id @state-atom) 0))]
+    (swap! state-atom
+           (fn [state]
              (-> state
                  (update :tags (fnil conj []) {:id tag-id
                                                :label default-label})
-                 (assoc :next-tag-id (inc tag-id)
-                        :editing-tag-id tag-id
-                        :editing-tag-label default-label)
-                 (cond-> selected-var
+                 (assoc :next-tag-id (inc tag-id))
+                 (cond-> (:selected-var state)
                    (update :tag-associations toggle-association
-                           selected-var tag-id))
-                 (update :version inc))))))
+                           (:selected-var state) tag-id))
+                 (update :version inc))))
+    tag-id))
 
 (deftest test-add-tag
   (let [var ["example.namespace" "name"]
@@ -305,18 +249,16 @@
                                           :selected-var var
                                           :tag-associations {}
                                           :version 0})]
-    (add-tag! state-atom)
+    (is (= 0 (add-tag! state-atom)))
     (is (= [{:id 0 :label "new tag"}]
            (:tags @state-atom)))
     (is (= {var #{0}} (:tag-associations @state-atom)))
-    (is (= 0 (:editing-tag-id @state-atom)))
-    (add-tag! state-atom)
+    (is (= 1 (add-tag! state-atom)))
     (is (= [{:id 0 :label "new tag"}
             {:id 1 :label "new tag"}]
            (:tags @state-atom)))
     (is (= {var #{0 1}} (:tag-associations @state-atom)))
-    (is (= 2 (:next-tag-id @state-atom)))
-    (is (= 1 (:editing-tag-id @state-atom)))))
+    (is (= 2 (:next-tag-id @state-atom)))))
 
 (defn- select-tag!
   "Selects the tag and clears the selected var."
@@ -346,55 +288,75 @@
                                      :selected-tag-id
                                      :selection-depth])))))
 
-(defn- start-label-editing
-  [state tag]
-  (assoc state
-         :editing-tag-id (:id tag)
-         :editing-tag-label (:label tag)))
+(defn- toggle-association!
+  [state-atom tag-id]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (cond-> (:selected-var state)
+                 (update :tag-associations toggle-association
+                         (:selected-var state) tag-id))
+               (update :version inc)))))
+
+(deftest test-toggle-association!
+  (let [var ["example.namespace" "name"]
+        state-atom (dependable-atom/atom {:selected-var var
+                                          :tag-associations {}
+                                          :version 0})]
+    (toggle-association! state-atom 3)
+    (is (= {var #{3}} (:tag-associations @state-atom)))
+    (toggle-association! state-atom 3)
+    (is (= {} (:tag-associations @state-atom)))))
 
 (defn- tag-list-chip-mouse-event-handler
   [state-atom tag]
   (fn [_node event]
-    (when (= :mouse-clicked (:type event))
-      (swap! state-atom
-             (fn [state]
-               (-> (if (:shift event)
-                     (start-label-editing state tag)
-                     state)
-                   (cond-> (and (not (:shift event))
-                                (:selected-var state))
-                     (update :tag-associations toggle-association
-                             (:selected-var state) (:id tag)))
-                   (update :version inc)))))
-    (if (= :mouse-clicked (:type event))
-      :stop
+    (if (and (= :mouse-clicked (:type event))
+             (not= (:id tag) (:editing-tag-id @state-atom)))
+      (do
+        (if (:shift event)
+          (start-label-editing! state-atom (:id tag))
+          (toggle-association! state-atom (:id tag)))
+        :stop)
       event)))
 
 (deftest test-shift-click-tag-starts-editing-without-changing-association
-  (let [var ["example.namespace" "name"]
-        state-atom (dependable-atom/atom {:selected-var var
-                                          :tag-associations {var #{3}}
-                                          :version 0})
-        handler (tag-list-chip-mouse-event-handler state-atom {:id 3 :label "old label"})]
-    (is (= :stop
-           (handler nil {:type :mouse-clicked
-                         :shift true})))
-    (is (= {var #{3}} (:tag-associations @state-atom)))
-    (is (= 3 (:editing-tag-id @state-atom)))
-    (is (= "old label" (:editing-tag-label @state-atom)))))
+  (with-bindings (keyboard/state-bindings)
+    (let [var ["example.namespace" "name"]
+          state-atom (dependable-atom/atom {:selected-var var
+                                            :tag-associations {var #{3}}
+                                            :editing-tag-id nil
+                                            :version 0})
+          handler (tag-list-chip-mouse-event-handler state-atom {:id 3 :label "old label"})]
+      (is (= :stop
+             (handler nil {:type :mouse-clicked
+                           :shift true})))
+      (is (= {var #{3}} (:tag-associations @state-atom)))
+      (is (= 3 (:editing-tag-id @state-atom))))))
 
 (deftest test-click-tag-toggles-association
   (let [var ["example.namespace" "name"]
         state-atom (dependable-atom/atom {:selected-var var
                                           :tag-associations {}
+                                          :editing-tag-id nil
                                           :version 0})
         handler (tag-list-chip-mouse-event-handler state-atom {:id 3 :label "old label"})]
-    (handler nil {:type :mouse-clicked})
+    (is (= :stop (handler nil {:type :mouse-clicked})))
     (is (= {var #{3}} (:tag-associations @state-atom)))
     (is (nil? (:editing-tag-id @state-atom)))
     (handler nil {:type :mouse-clicked})
-    (is (= {} (:tag-associations @state-atom)))
-    (is (nil? (:editing-tag-id @state-atom)))))
+    (is (= {} (:tag-associations @state-atom)))))
+
+(deftest test-click-on-the-tag-being-edited-lets-the-text-editor-handle-it
+  (let [var ["example.namespace" "name"]
+        state-atom (dependable-atom/atom {:selected-var var
+                                          :tag-associations {var #{3}}
+                                          :editing-tag-id 3
+                                          :version 0})
+        handler (tag-list-chip-mouse-event-handler state-atom {:id 3 :label "old label"})
+        event {:type :mouse-clicked}]
+    (is (= event (handler nil event)))
+    (is (= {var #{3}} (:tag-associations @state-atom)))))
 
 (defn- text [string color font]
   (visuals/static-text string
@@ -404,13 +366,13 @@
                        Double/POSITIVE_INFINITY))
 
 (defn- chip-node
-  [tag color selected? label font mouse-event-handler]
+  [tag color selected? child mouse-event-handler]
   (assoc (layouts/box chip-margin
                       (visuals/rectangle-2 :fill-color (chip-background-color color selected?)
                                            :draw-color (when selected? border-color)
                                            :line-width (if selected? border-line-width 0)
                                            :corner-arc-radius chip-corner-arc-radius)
-                      (text label text-color font))
+                      child)
          :local-id [:tag (:id tag)]
          :mouse-event-handler mouse-event-handler))
 
@@ -419,8 +381,7 @@
                      (-> (chip-node {:id 0 :label "tag"}
                                     fallback-color
                                     selected?
-                                    "tag"
-                                    (visuals/default-font)
+                                    (text "tag" text-color (visuals/default-font))
                                     (fn [_node _event]))
                          :children
                          first
@@ -454,19 +415,53 @@
 (defn create-graph-chip
   "Creates the chip that shows a tag under a var label in the graph."
   [state-atom tag color font]
-  (chip-node tag color true (:label tag) font
+  (chip-node tag color true
+             (text (:label tag) text-color font)
              (fn [node event]
                (graph-chip-mouse-event-handler state-atom tag node event))))
 
 (defn- create-list-chip
   [state-atom tag color selected? font]
-  (let [{:keys [editing-tag-id editing-tag-label]} @state-atom
-        label (display-label tag editing-tag-id editing-tag-label)
-        label (if (= (:id tag) editing-tag-id)
-                (str label editing-caret)
-                label)]
-    (chip-node tag color selected? label font
+  (let [editing? (= (:id tag) (:editing-tag-id @state-atom))]
+    (chip-node tag color selected?
+               [text-editor/text-editor
+                (:label tag)
+                (fn [label]
+                  (commit-label! state-atom (:id tag) label))
+                {:font font
+                 :local-id (editor-local-id (:id tag))
+                 :editing? editing?
+                 :on-cancel (fn []
+                              (cancel-label-editing! state-atom))}]
                (tag-list-chip-mouse-event-handler state-atom tag))))
+
+(deftest test-list-chip-contains-the-tag-editor
+  (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "label"}]
+                                          :editing-tag-id nil
+                                          :version 0})
+        chip (create-list-chip state-atom
+                               {:id 0 :label "label"}
+                               fallback-color
+                               false
+                               (visuals/default-font))
+        editor (second (:children chip))]
+    (is (= [:tag 0] (:local-id chip)))
+    (is (= text-editor/text-editor (first editor)))
+    (is (= "label" (second editor)))
+    (is (= [:tag-editor 0] (:local-id (nth editor 3))))
+    (is (false? (:editing? (nth editor 3))))))
+
+(deftest test-list-chip-is-in-editing-mode-when-the-tag-is-being-edited
+  (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "label"}]
+                                          :editing-tag-id 0
+                                          :version 0})
+        chip (create-list-chip state-atom
+                               {:id 0 :label "label"}
+                               fallback-color
+                               false
+                               (visuals/default-font))
+        editor (second (:children chip))]
+    (is (true? (:editing? (nth editor 3))))))
 
 (defn- create-add-tag-button
   [state-atom font]
@@ -477,9 +472,23 @@
          :local-id :add-tag
          :mouse-event-handler (fn [_node event]
                                 (if (= :mouse-clicked (:type event))
-                                  (do (add-tag! state-atom)
-                                      :stop)
+                                  (do
+                                    (start-label-editing! state-atom (add-tag! state-atom))
+                                    :stop)
                                   event))))
+
+(deftest test-add-tag-button-starts-editing-the-new-tag
+  (with-bindings (keyboard/state-bindings)
+    (let [state-atom (dependable-atom/atom {:tags []
+                                            :next-tag-id 0
+                                            :selected-var ["example.namespace" "name"]
+                                            :tag-associations {}
+                                            :editing-tag-id nil
+                                            :version 0})
+          button (create-add-tag-button state-atom (visuals/default-font))]
+      (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
+      (is (= [{:id 0 :label "new tag"}] (:tags @state-atom)))
+      (is (= 0 (:editing-tag-id @state-atom))))))
 
 (defn tag-list
   "Returns a flow of the tag chips and the button that adds a tag. The chips
@@ -505,8 +514,7 @@
                                                  {:id 1 :label "second"}]
                                           :tag-associations {var #{1}}
                                           :selected-var var
-                                          :editing-tag-id nil
-                                          :editing-tag-label nil})
+                                          :editing-tag-id nil})
         view-calls (-> (tag-list state-atom (visuals/default-font))
                        :children
                        first
