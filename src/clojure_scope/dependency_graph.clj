@@ -126,13 +126,13 @@
                              :dependency ["ns" "b"]}]
 
                            [{:width 50
-                             ;;:height 10
+                             :height 10
                              :x 0,
                              :y 50
                              :var ["ns" "a"]}
 
                             {:width 50
-                             ;;:height 20
+                             :height 20
                              :x 100,
                              :y 0
                              :var ["ns" "b"]}]))))
@@ -263,8 +263,8 @@
                           [(/ delta-x distance) (/ delta-y distance)])
         perpendicular-x (- unit-y)
         perpendicular-y unit-x
-        head-length 25.0
-        head-width 10.0
+        head-length (min 15.0 distance)
+        head-width 7.0
         base-x (- to-x (* head-length unit-x))
         base-y (- to-y (* head-length unit-y))]
     [{:x to-x :y to-y}
@@ -285,7 +285,11 @@
     (let [[tip left right] (arrow-head-coordinates {:x 0 :y 0} {:x 0 :y 10})]
       (is (= {:x 0 :y 10} tip))
       (is (< (:y left) 10))
-      (is (< (:y right) 10)))))
+      (is (< (:y right) 10))))
+  (testing "the arrow head does not extend behind the start of a short arrow"
+    (let [[_ left right] (arrow-head-coordinates {:x 0 :y 0} {:x 5 :y 0})]
+      (is (zero? (:x left)))
+      (is (zero? (:x right))))))
 
 (defn polygon-origin [points]
   {:x (apply min (map :x points))
