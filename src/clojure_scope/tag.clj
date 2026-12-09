@@ -11,7 +11,6 @@
    [fungl.layouts :as layouts]))
 
 (def ^:private hue-golden-angle 137.508)
-(def ^:private double-click-milliseconds 400)
 (def ^:private unselected-color-factor 0.35)
 (def ^:private default-label "new tag")
 (def ^:private fallback-color [0.5 0.5 0.5])
@@ -32,8 +31,7 @@
    :tag-associations {}
    :selected-tag-id nil
    :editing-tag-id nil
-   :editing-tag-label nil
-   :last-tag-click nil})
+   :editing-tag-label nil})
 
 (deftest test-initial-state
   (is (= #{:tags
@@ -41,8 +39,7 @@
            :tag-associations
            :selected-tag-id
            :editing-tag-id
-           :editing-tag-label
-           :last-tag-click}
+           :editing-tag-label}
          (set (keys (initial-state)))))
   (is (empty? (:tags (initial-state))))
   (is (= {} (:tag-associations (initial-state)))))
@@ -102,25 +99,6 @@
     (is (= "old label" (display-label tag 3 nil)))
     (is (= "new label" (display-label tag 3 "new label")))
     (is (= "old label" (display-label tag 4 "new label")))))
-
-(defn- click-type
-  [previous-click tag-id time]
-  (if (and previous-click
-           (= tag-id (:tag-id previous-click))
-           (number? time)
-           (number? (:time previous-click))
-           (<= (Math/abs (- (double time)
-                            (double (:time previous-click))))
-               (double double-click-milliseconds)))
-    :double-click
-    :single-click))
-
-(deftest test-click-type
-  (let [previous-click {:tag-id 1 :time 1000}]
-    (is (= :double-click (click-type previous-click 1 1200)))
-    (is (= :single-click (click-type previous-click 2 1200)))
-    (is (= :single-click (click-type previous-click 1 2000)))
-    (is (= :single-click (click-type nil 1 1200)))))
 
 (defn toggle-association
   [tag-associations var tag-id]
@@ -314,8 +292,7 @@
                                                :label default-label})
                  (assoc :next-tag-id (inc tag-id)
                         :editing-tag-id tag-id
-                        :editing-tag-label default-label
-                        :last-tag-click nil)
+                        :editing-tag-label default-label)
                  (cond-> selected-var
                    (update :tag-associations toggle-association
                            selected-var tag-id))
@@ -369,54 +346,55 @@
                                      :selected-tag-id
                                      :selection-depth])))))
 
+(defn- start-label-editing
+  [state tag]
+  (assoc state
+         :editing-tag-id (:id tag)
+         :editing-tag-label (:label tag)))
+
 (defn- tag-list-chip-mouse-event-handler
   [state-atom tag]
   (fn [_node event]
     (when (= :mouse-clicked (:type event))
-      (let [time (or (:time event) (System/currentTimeMillis))
-            click-type (click-type (:last-tag-click @state-atom) (:id tag) time)]
-        (swap! state-atom
-               (fn [state]
-                 (case click-type
-                   :double-click
-                   (-> state
-                       (assoc :editing-tag-id (:id tag)
-                              :editing-tag-label (:label tag)
-                              :last-tag-click nil)
-                       (cond-> (:selected-var state)
-                         (update :tag-associations toggle-association
-                                 (:selected-var state) (:id tag)))
-                       (update :version inc))
-
-                   :single-click
-                   (-> state
-                       (assoc :last-tag-click {:tag-id (:id tag)
-                                               :time time})
-                       (cond-> (:selected-var state)
-                         (update :tag-associations toggle-association
-                                 (:selected-var state) (:id tag)))
-                       (update :version inc)))))))
+      (swap! state-atom
+             (fn [state]
+               (-> (if (:shift event)
+                     (start-label-editing state tag)
+                     state)
+                   (cond-> (and (not (:shift event))
+                                (:selected-var state))
+                     (update :tag-associations toggle-association
+                             (:selected-var state) (:id tag)))
+                   (update :version inc)))))
     (if (= :mouse-clicked (:type event))
       :stop
       event)))
 
-(deftest test-double-click-tag-starts-editing-without-changing-association
+(deftest test-shift-click-tag-starts-editing-without-changing-association
   (let [var ["example.namespace" "name"]
         state-atom (dependable-atom/atom {:selected-var var
                                           :tag-associations {var #{3}}
-                                          :last-tag-click nil
                                           :version 0})
         handler (tag-list-chip-mouse-event-handler state-atom {:id 3 :label "old label"})]
-    (handler nil {:type :mouse-clicked
-                  :handling-phase :on-target
-                  :time 1000})
-    (handler nil {:type :mouse-clicked
-                  :handling-phase :on-target
-                  :time 1100})
+    (is (= :stop
+           (handler nil {:type :mouse-clicked
+                         :shift true})))
     (is (= {var #{3}} (:tag-associations @state-atom)))
     (is (= 3 (:editing-tag-id @state-atom)))
-    (is (= "old label" (:editing-tag-label @state-atom)))
-    (is (nil? (:last-tag-click @state-atom)))))
+    (is (= "old label" (:editing-tag-label @state-atom)))))
+
+(deftest test-click-tag-toggles-association
+  (let [var ["example.namespace" "name"]
+        state-atom (dependable-atom/atom {:selected-var var
+                                          :tag-associations {}
+                                          :version 0})
+        handler (tag-list-chip-mouse-event-handler state-atom {:id 3 :label "old label"})]
+    (handler nil {:type :mouse-clicked})
+    (is (= {var #{3}} (:tag-associations @state-atom)))
+    (is (nil? (:editing-tag-id @state-atom)))
+    (handler nil {:type :mouse-clicked})
+    (is (= {} (:tag-associations @state-atom)))
+    (is (nil? (:editing-tag-id @state-atom)))))
 
 (defn- text [string color font]
   (visuals/static-text string
