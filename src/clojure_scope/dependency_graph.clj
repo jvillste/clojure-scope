@@ -1,6 +1,6 @@
 (ns clojure-scope.dependency-graph
   (:require
-   [clojure-scope.async-image :as async-image]
+   [clojure-scope.async-renderer :as async-renderer]
    [clojure-scope.call-tree :as call-tree]
    [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
@@ -1069,20 +1069,20 @@
   ([state-atom var color]
    (create-label-node state-atom var color [] {} #{}))
   ([state-atom var color tags tag-colors tag-ids]
-   [async-image/async-image
+   [async-renderer/async-renderer
     (label-content state-atom
                    var
                    color
                    (tags-of-var tags tag-ids)
                    tag-colors)]))
 
-(deftest test-label-node-renders-through-the-async-image-component
+(deftest test-label-node-renders-through-the-async-renderer-component
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
                                           :selection-depth 0
                                           :version 0})
         label-node (create-label-node state-atom [:example :label] [1.0 1.0 1.0])]
-    (is (= async-image/async-image (first label-node)))
+    (is (= async-renderer/async-renderer (first label-node)))
     (is (= [:example :label]
            (:local-id (second label-node))))))
 

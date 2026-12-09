@@ -1,4 +1,4 @@
-(ns clojure-scope.async-image
+(ns clojure-scope.async-renderer
   "Renders a scene graph into an image in a background thread and renders the
   image instead of the scene graph when the image is ready. The scene graph
   stays in the layout, so its event handlers keep working, but the main thread
@@ -23,7 +23,7 @@
    renderer-count
    (reify ThreadFactory
      (newThread [_ runnable]
-       (doto (Thread. ^Runnable runnable "async-image-renderer")
+       (doto (Thread. ^Runnable runnable "async-renderer")
          (.setDaemon true))))))
 
 (defn- initialize-state
@@ -222,7 +222,7 @@
         (start-rendering! state-atom (:content node) node render-to-image (redraw-request)))
       (assoc node :children []))))
 
-(defn async-image
+(defn async-renderer
   "A component that renders the given scene graph into an image in a background
   thread and renders the image when it is ready. The node is rendered empty
   until then. The image is rendered again when the node changes, which is
@@ -240,7 +240,7 @@
       (let [state @state-atom
             content (content-identity node)
             up-to-date? (identical? content (:content state))]
-        {:type ::async-image
+        {:type ::async-renderer
          :children [node]
          :content content
          :rendered-image (when up-to-date? (:image state))
@@ -278,9 +278,9 @@
                      :width 20
                      :height 10)]})
 
-(deftest test-async-image-is-empty-until-the-image-is-ready
+(deftest test-async-renderer-is-empty-until-the-image-is-ready
   (let [content (test-node)
-        view-function (async-image content)
+        view-function (async-renderer content)
         node (view-function content)]
     (testing "renders nothing before the image is ready"
       (is (nil? (:rendered-image node)))
@@ -294,9 +294,9 @@
         (is (some? (:rendered-image node)))
         (is (= 1 (count (:children (callable/call (:render node) nil node)))))))))
 
-(deftest test-async-image-node-changes-when-the-image-is-ready
+(deftest test-async-renderer-node-changes-when-the-image-is-ready
   (let [content (test-node)
-        view-function (async-image content)
+        view-function (async-renderer content)
         before (view-function content)]
     (is (nil? (:rendered-image before)))
     (render-until-image view-function content 5000)
@@ -304,9 +304,9 @@
       (is (some? (:rendered-image after)))
       (is (false? (:rendering? after))))))
 
-(deftest test-async-image-renders-again-when-the-content-changes
+(deftest test-async-renderer-renders-again-when-the-content-changes
   (let [content (test-node)
-        view-function (async-image content)]
+        view-function (async-renderer content)]
     (is (some? (render-until-image view-function content 5000)))
     (testing "a new content renders an empty node until the new image is ready"
       (let [new-content (test-node)
