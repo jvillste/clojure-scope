@@ -45,6 +45,7 @@
    :next-tag-id (:next-tag-id @state/state-atom)
    :tag-associations (:tag-associations @state/state-atom)
    :selected-tag-id nil
+   :selected-tag-ids #{}
    :editing-tag-id nil})
 
 (defn- with-temporary-state-file
@@ -68,6 +69,7 @@
            :next-tag-id
            :tag-associations
            :selected-tag-id
+           :selected-tag-ids
            :editing-tag-id}
          (set (keys (initial-state)))))
   (is (empty? (:tags (initial-state))))
@@ -150,6 +152,42 @@
     (is (= #{0 2} (tag-var-indices vars associations 1)))
     (is (= #{2} (tag-var-indices vars associations 2)))
     (is (= #{} (tag-var-indices vars associations 3)))))
+
+(defn selected-tag-ids
+  "Returns the tag ids selected for filtering the graph."
+  [state]
+  (or (:selected-tag-ids state)
+      (when-let [tag-id (:selected-tag-id state)]
+        #{tag-id})
+      #{}))
+
+(deftest test-selected-tag-ids
+  (is (= #{2} (selected-tag-ids {:selected-tag-id 2})))
+  (is (= #{1 2} (selected-tag-ids {:selected-tag-ids #{1 2}})))
+  (is (= #{} (selected-tag-ids {}))))
+
+(defn tag-var-indices-for-tag-ids
+  "Returns the indices of the vars that are associated with every given tag."
+  [vars tag-associations tag-ids]
+  (let [tag-ids (set tag-ids)]
+    (into #{}
+          (keep-indexed (fn [index var]
+                          (let [var-tag-ids (get tag-associations var #{})]
+                            (when (or (empty? tag-ids)
+                                      (every? var-tag-ids tag-ids))
+                              index))))
+          vars)))
+
+(deftest test-tag-var-indices-for-tag-ids
+  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+        associations {["example.a" "x"] #{1 2}
+                      ["example.a" "y"] #{1}
+                      ["example.b" "z"] #{2}}]
+    (is (= #{0 1} (tag-var-indices-for-tag-ids vars associations #{1})))
+    (is (= #{0 2} (tag-var-indices-for-tag-ids vars associations #{2})))
+    (is (= #{0} (tag-var-indices-for-tag-ids vars associations #{1 2})))
+    (is (= #{0 1 2} (tag-var-indices-for-tag-ids vars associations #{})))
+    (is (= #{} (tag-var-indices-for-tag-ids vars associations #{3})))))
 
 (defn- update-label
   [tags tag-id label]
@@ -274,33 +312,64 @@
     (is (= {var #{0 1}} (:tag-associations @state-atom)))
     (is (= 2 (:next-tag-id @state-atom)))))
 
-(defn- select-tag!
-  "Selects the tag and clears the selected var."
-  [state-atom tag-id]
+(defn- update-selected-tag-ids!
+  "Updates the tag filter selection and clears the selected var."
+  [state-atom update-function]
   (swap! state-atom
          (fn [state]
-           (-> state
-               (assoc :selected-index nil
-                      :selected-var nil
-                      :selected-tag-id tag-id
-                      :selection-depth 0)
-               (update :version inc)))))
+           (let [tag-ids (set (update-function (selected-tag-ids state)))]
+             (-> state
+                 (assoc :selected-index nil
+                        :selected-var nil
+                        :selected-tag-ids tag-ids
+                        :selected-tag-id (when (= 1 (count tag-ids))
+                                           (first tag-ids))
+                        :selection-depth 0)
+                 (update :version inc))))))
+
+(defn- select-tag!
+  "Selects only the given tag and clears the selected var."
+  [state-atom tag-id]
+  (update-selected-tag-ids! state-atom (constantly #{tag-id})))
 
 (deftest test-select-tag
   (let [state-atom (dependable-atom/atom {:selected-index 2
                                           :selected-var ["example" "var"]
                                           :selected-tag-id nil
+                                          :selected-tag-ids #{}
                                           :selection-depth 1
                                           :version 0})]
     (select-tag! state-atom 4)
     (is (= {:selected-index nil
             :selected-var nil
             :selected-tag-id 4
+            :selected-tag-ids #{4}
             :selection-depth 0}
            (select-keys @state-atom [:selected-index
                                      :selected-var
                                      :selected-tag-id
+                                     :selected-tag-ids
                                      :selection-depth])))))
+
+(defn- toggle-tag-filter!
+  "Adds the tag to the filter selection or removes it when it is already
+  selected."
+  [state-atom tag-id]
+  (update-selected-tag-ids! state-atom
+                            (fn [tag-ids]
+                              (if (contains? tag-ids tag-id)
+                                (disj tag-ids tag-id)
+                                (conj tag-ids tag-id)))))
+
+(deftest test-toggle-tag-filter
+  (let [state-atom (dependable-atom/atom {:selected-tag-ids #{1}
+                                          :version 0})]
+    (toggle-tag-filter! state-atom 2)
+    (is (= #{1 2} (selected-tag-ids @state-atom)))
+    (is (nil? (:selected-tag-id @state-atom)))
+    (toggle-tag-filter! state-atom 1)
+    (is (= #{2} (selected-tag-ids @state-atom)))
+    (is (= 2 (:selected-tag-id @state-atom)))))
 
 (defn- toggle-association!
   [state-atom tag-id]
@@ -403,6 +472,14 @@
     (is (= border-color (draw-color true)))
     (is (nil? (draw-color false)))))
 
+(defn- command-click?
+  [event]
+  (boolean (or (:meta event)
+               (:control event)
+               (:meta? event)
+               (:control? event)
+               (:command event))))
+
 (defn- graph-chip-mouse-event-handler
   [state-atom tag _node event]
   ;; The click is handled only when the chip is the target of the click, so
@@ -410,7 +487,9 @@
   (let [clicked? (and (= :mouse-clicked (:type event))
                       (not= :going-down (:handling-phase event)))]
     (when clicked?
-      (select-tag! state-atom (:id tag)))
+      (if (command-click? event)
+        (toggle-tag-filter! state-atom (:id tag))
+        (select-tag! state-atom (:id tag))))
     (if clicked?
       :stop
       event)))
@@ -419,6 +498,7 @@
   (let [state-atom (dependable-atom/atom {:selected-index 1
                                           :selected-var ["example" "var"]
                                           :selected-tag-id nil
+                                          :selected-tag-ids #{}
                                           :selection-depth 1
                                           :version 0})]
     (is (= :stop
@@ -428,12 +508,40 @@
                                            {:type :mouse-clicked
                                             :handling-phase :on-target})))
     (is (= 2 (:selected-tag-id @state-atom)))
+    (is (= #{2} (:selected-tag-ids @state-atom)))
     (is (nil? (:selected-var @state-atom)))))
+
+(deftest test-command-click-graph-chip-adds-the-tag-to-the-filter
+  (let [state-atom (dependable-atom/atom {:selected-tag-ids #{1}
+                                          :version 0})]
+    (is (= :stop
+           (graph-chip-mouse-event-handler state-atom
+                                           {:id 2 :label "tag"}
+                                           nil
+                                           {:type :mouse-clicked
+                                            :meta true
+                                            :handling-phase :on-target})))
+    (is (= #{1 2} (selected-tag-ids @state-atom)))
+    (is (= :stop
+           (graph-chip-mouse-event-handler state-atom
+                                           {:id 1 :label "tag"}
+                                           nil
+                                           {:type :mouse-clicked
+                                            :meta true
+                                            :handling-phase :on-target})))
+    (is (= #{2} (selected-tag-ids @state-atom)))))
 
 (defn create-graph-chip
   "Creates the chip that shows a tag under a var label in the graph."
   [state-atom tag color font]
   (chip-node tag color true
+             (text (:label tag) text-color font)
+             (fn [node event]
+               (graph-chip-mouse-event-handler state-atom tag node event))))
+
+(defn- create-filter-chip
+  [state-atom tag color selected? font]
+  (chip-node tag color selected?
              (text (:label tag) text-color font)
              (fn [node event]
                (graph-chip-mouse-event-handler state-atom tag node event))))
@@ -516,17 +624,46 @@
   [state-atom font]
   (let [{:keys [tags tag-associations selected-var]} @state-atom
         colors (tag-colors tags)
-        selected-tag-ids (get tag-associations selected-var #{})]
+        associated-tag-ids (get tag-associations selected-var #{})]
     (layouts/with-margins 0 0 8 0
       (apply layouts/flow
              (concat
               (map (fn [tag]
                      [create-list-chip state-atom tag
                       (get colors (:id tag) fallback-color)
-                      (contains? selected-tag-ids (:id tag))
+                      (contains? associated-tag-ids (:id tag))
                       font])
                    tags)
               [[create-add-tag-button state-atom font]])))))
+
+(defn tag-filter-list
+  "Returns a flow of all tags for filtering the graph. A plain click selects
+  only the tag and a command click adds the tag to the selection."
+  [state-atom font]
+  (let [{:keys [tags]} @state-atom
+        colors (tag-colors tags)
+        selected-ids (selected-tag-ids @state-atom)]
+    (layouts/with-margins 0 0 8 0
+      (apply layouts/flow
+             (map (fn [tag]
+                    [create-filter-chip state-atom tag
+                     (get colors (:id tag) fallback-color)
+                     (contains? selected-ids (:id tag))
+                     font])
+                  tags)))))
+
+(deftest test-tag-filter-list-contains-a-chip-for-each-tag
+  (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "first"}
+                                                 {:id 1 :label "second"}]
+                                          :selected-tag-ids #{1}})
+        view-calls (-> (tag-filter-list state-atom (visuals/default-font))
+                       :children
+                       first
+                       :children)]
+    (is (= [create-filter-chip create-filter-chip]
+           (map first view-calls)))
+    (is (= [false true]
+           (map #(nth % 4) view-calls)))))
 
 (deftest test-tag-list-contains-a-chip-for-each-tag-and-the-add-button
   (let [var ["example.namespace" "name"]

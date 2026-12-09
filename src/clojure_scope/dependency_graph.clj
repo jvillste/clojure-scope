@@ -400,6 +400,19 @@
                                                         :phase :ascent))))
       (is (nil? (:selected-index @state-atom))))))
 
+(deftest test-escape-clears-tag-selection
+  (let [state-atom (dependable-atom/atom {:selected-index nil
+                                          :selected-var nil
+                                          :selected-tag-ids #{1 2}
+                                          :selection-depth 0
+                                          :version 0})]
+    (is (= :stop-propagation
+           (spring-view-keyboard-event-handler state-atom
+                                               nil
+                                               {:type :key-pressed
+                                                :key :escape})))
+    (is (= #{} (tag/selected-tag-ids @state-atom)))))
+
 (deftest test-space-does-not-restart-the-simulation-when-a-child-handled-it
   (let [state-atom (dependable-atom/atom {:simulation-running? true
                                           :layout {:node-count 0}
@@ -528,7 +541,7 @@
 (def ^:private graph-node-distance 50)
 (def ^:private simulation-total-iterations 5000)
 (def ^:private simulation-chunk-size 25)
-(def ^:private simulation-target-duration-milliseconds 500)
+(def ^:private simulation-target-duration-milliseconds 10000)
 (def ^:private simulation-front-buffer-count 3)
 (def ^:private animation-wake-up-milliseconds 16)
 (def ^:private settled-chunk-count 3)
@@ -769,6 +782,7 @@
                  (assoc state :selected-index node-index
                         :selected-var var
                         :selected-tag-id nil
+                        :selected-tag-ids #{}
                         :selection-depth 1))
                (update :version inc))))
   (reset-source-scroll! @state-atom))
@@ -779,11 +793,12 @@
          (fn [state]
            (if (or (:selected-index state)
                    (:selected-var state)
-                   (:selected-tag-id state))
+                   (seq (tag/selected-tag-ids state)))
              (-> state
                  (assoc :selected-index nil
                         :selected-var nil
                         :selected-tag-id nil
+                        :selected-tag-ids #{}
                         :selection-depth 0)
                  (update :version inc))
              state)))
@@ -1228,9 +1243,10 @@
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
                 canvas-width canvas-height selected-index selection-depth
-                selected-tag-id vars edges tags tag-associations] :as state} @state-atom
-        visible-nodes (if selected-tag-id
-                        (tag/tag-var-indices vars tag-associations selected-tag-id)
+                vars edges tags tag-associations] :as state} @state-atom
+        selected-tag-ids (tag/selected-tag-ids state)
+        visible-nodes (if (seq selected-tag-ids)
+                        (tag/tag-var-indices-for-tag-ids vars tag-associations selected-tag-ids)
                         (visible-node-indices node-count edges selected-index selection-depth))
         shown-edges (visible-edges edges visible-nodes)
         ^floats positions (current-position-array state)
@@ -1426,35 +1442,37 @@
                   text-nodes))))
 
 (defn- bottom-panel
-  "Places the child in the bottom half of the window so that the graph can use
-  the whole window under it. Mouse clicks and wheel events that are not on the
-  widgets of the panel are stopped so that they do not reach the graph under
-  the panel."
-  [panel-height child]
-  {:type ::bottom-panel
-   :z 1
-   :y panel-height
-   :children [child]
-   :get-size (fn [_node available-width _available-height]
-               {:width available-width
-                :height panel-height})
-   :available-area-for-children (fn [_node available-width _available-height]
-                                  [{:available-width available-width
-                                    :available-height panel-height}])
-   :make-layout (fn [node]
-                  (update node :children
-                          (fn [[child]]
-                            [(placing/place-child child
-                                                  0
-                                                  0
-                                                  (:width node)
-                                                  (:height node))])))
-   :mouse-event-handler (fn [_node event]
-                          (if (and (contains? #{:mouse-clicked :mouse-wheel-rotated}
-                                              (:type event))
-                                   (not= :going-down (:handling-phase event)))
-                            :stop
-                            event))})
+  "Places the child at the given y with the given height so that the graph can
+  use the whole window under it. Mouse clicks and wheel events that are not on
+  the widgets of the panel are stopped so that they do not reach the graph
+  under the panel."
+  ([panel-height child]
+   (bottom-panel panel-height panel-height child))
+  ([y panel-height child]
+   {:type ::bottom-panel
+    :z 1
+    :y y
+    :children [child]
+    :get-size (fn [_node available-width _available-height]
+                {:width available-width
+                 :height panel-height})
+    :available-area-for-children (fn [_node available-width _available-height]
+                                   [{:available-width available-width
+                                     :available-height panel-height}])
+    :make-layout (fn [node]
+                   (update node :children
+                           (fn [[child]]
+                             [(placing/place-child child
+                                                   0
+                                                   0
+                                                   (:width node)
+                                                   (:height node))])))
+    :mouse-event-handler (fn [_node event]
+                           (if (and (contains? #{:mouse-clicked :mouse-wheel-rotated}
+                                               (:type event))
+                                    (not= :going-down (:handling-phase event)))
+                             :stop
+                             event))}))
 
 (deftest test-bottom-panel-places-the-child-in-the-bottom-half
   (with-bindings (view-compiler/state-bindings)
@@ -1468,11 +1486,41 @@
         (is (= [[0 0]]
                (mapv (juxt :x :y) (:children laid-out))))))))
 
+(def ^:private minimum-tag-filter-panel-height 90)
+
+(defn- bottom-aligned
+  [child]
+  {:children [child]
+   :get-size (fn [_node available-width available-height]
+               {:width available-width
+                :height available-height})
+   :make-layout (fn [node]
+                  (update node :children
+                          (fn [[child]]
+                            [(placing/place-child child
+                                                  0
+                                                  (- (:height node)
+                                                     (or (:height child) 0))
+                                                  (:width child)
+                                                  (:height child))])))})
+
+(defn- tag-filter-panel
+  [state-atom]
+  (let [canvas-height (:canvas-height @state-atom)
+        panel-height (max minimum-tag-filter-panel-height
+                          (quot canvas-height 3))]
+    (bottom-panel (- canvas-height panel-height)
+                  panel-height
+                  (bottom-aligned
+                   (layouts/with-margin 10
+                     (tag/tag-filter-list state-atom small-spring-graph-font))))))
+
 (defn- spring-scene
   [state-atom]
-  (let [graph-scene {:type :spring-view
+  (let [state @state-atom
+        graph-scene {:type :spring-view
                      :children [[ui/scroll-pane (graph-content state-atom)
-                                 (:scroll-state-atom @state-atom)]]
+                                 (:scroll-state-atom state)]]
                      :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
                      :can-gain-focus? true
                      :mouse-event-handler [spring-view-mouse-event-handler state-atom]}]
@@ -1482,9 +1530,13 @@
     ;; appears or disappears. Otherwise every node in the graph would be
     ;; compiled again and the rendered label images could not be reused.
     (layouts/superimpose graph-scene
-                         (when (:selected-var @state-atom)
-                           (bottom-panel (quot (:canvas-height @state-atom) 2)
-                                         (source-view state-atom))))))
+                         (cond
+                           (:selected-var state)
+                           (bottom-panel (quot (:canvas-height state) 2)
+                                         (source-view state-atom))
+
+                           (seq (:tags state))
+                           (tag-filter-panel state-atom)))))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
   (let [state-atom (dependable-atom/atom
@@ -1500,17 +1552,24 @@
                      :edges []
                      :selected-var nil
                      :selected-tag-id nil
+                     :selected-tag-ids #{}
                      :tags []
                      :tag-associations {}
                      :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                      :scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                      :version 0})]
-    (testing "without a selected var the graph is the only child"
+    (testing "without a selected var or tags the graph is the only child"
       (let [scene (spring-scene state-atom)]
         (is (= 1 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))))
+    (testing "without a selected var the tags are shown at the bottom"
+      (swap! state-atom assoc :tags [{:id 0 :label "first"}])
+      (let [scene (spring-scene state-atom)]
+        (is (= 2 (count (:children scene))))
+        (is (= :spring-view (:type (first (:children scene)))))
+        (is (= ::bottom-panel (:type (second (:children scene)))))))
     (testing "with a selected var the graph is still the first child"
-      (swap! state-atom assoc :selected-var ["example" "a"])
+      (swap! state-atom assoc :tags [] :selected-var ["example" "a"])
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))))))
