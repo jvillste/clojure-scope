@@ -5,6 +5,7 @@
             [clojure-scope.move-test]
             [clojure-scope.crossing-minimization]
             [clojure-scope.dependency-graph]
+            [clojure-scope.state]
             [clojure-scope.tag]
             [clojure-scope.text-editor]
             [clojure-scope.async-renderer]
@@ -20,6 +21,7 @@
                                              'clojure-scope.crossing-minimization
                                              'clojure-scope.core
                                              'clojure-scope.dependency-graph
+                                             'clojure-scope.state
                                              'clojure-scope.tag
                                              'clojure-scope.text-editor
                                              'clojure-scope.async-renderer

@@ -3,9 +3,10 @@
   a label. The vars associated with a tag are stored in the :tag-associations
   map of the application state, from a var to the set of its tag ids."
   (:require
+   [clojure-scope.state :as state]
    [clojure-scope.text-editor :as text-editor]
    [clojure.string :as string]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [flow-gl.gui.keyboard :as keyboard]
    [flow-gl.gui.visuals :as visuals]
    [fungl.color :as color]
@@ -24,14 +25,43 @@
 (def ^:private add-button-margin 8)
 (def ^:private add-button-color [0.45 0.45 0.55])
 
+(def ^:private persisted-state-keys
+  [:tags :next-tag-id :tag-associations])
+
+(defn- swap-tag-state!
+  "Swaps the application state with the given function and arguments and saves
+  the tags into the state file."
+  [state-atom function & arguments]
+  (let [new-state (apply swap! state-atom function arguments)]
+    (state/swap-and-save! (fn [_persisted-state]
+                            (select-keys new-state persisted-state-keys)))
+    new-state))
+
 (defn initial-state
-  "Returns the tag related part of the application state."
+  "Returns the tag related part of the application state. The tags are taken
+  from the state that was loaded from the state file."
   []
-  {:tags []
-   :next-tag-id 0
-   :tag-associations {}
+  {:tags (:tags @state/state-atom)
+   :next-tag-id (:next-tag-id @state/state-atom)
+   :tag-associations (:tag-associations @state/state-atom)
    :selected-tag-id nil
    :editing-tag-id nil})
+
+(defn- with-temporary-state-file
+  [test-function]
+  (let [file (java.io.File/createTempFile "clojure-scope-tag-state" ".edn")
+        previous-file-name @state/file-name
+        previous-state @state/state-atom]
+    (try
+      (reset! state/file-name (.getPath file))
+      (reset! state/state-atom (state/initial-state))
+      (test-function)
+      (finally
+        (reset! state/file-name previous-file-name)
+        (reset! state/state-atom previous-state)
+        (.delete file)))))
+
+(use-fixtures :each with-temporary-state-file)
 
 (deftest test-initial-state
   (is (= #{:tags
@@ -149,14 +179,14 @@
   "Takes the edited label into use and stops the editing. A blank label keeps
   the old label."
   [state-atom tag-id label]
-  (swap! state-atom
-         (fn [state]
-           (-> state
-               (assoc :tags (if (string/blank? label)
-                              (:tags state)
-                              (update-label (:tags state) tag-id label)))
-               (assoc :editing-tag-id nil)
-               (update :version inc)))))
+  (swap-tag-state! state-atom
+                   (fn [state]
+                     (-> state
+                         (assoc :tags (if (string/blank? label)
+                                        (:tags state)
+                                        (update-label (:tags state) tag-id label)))
+                         (assoc :editing-tag-id nil)
+                         (update :version inc)))))
 
 (deftest test-commit-label
   (testing "takes the edited label into use"
@@ -214,16 +244,16 @@
   Returns the id of the new tag."
   [state-atom]
   (let [tag-id (long (or (:next-tag-id @state-atom) 0))]
-    (swap! state-atom
-           (fn [state]
-             (-> state
-                 (update :tags (fnil conj []) {:id tag-id
-                                               :label default-label})
-                 (assoc :next-tag-id (inc tag-id))
-                 (cond-> (:selected-var state)
-                   (update :tag-associations toggle-association
-                           (:selected-var state) tag-id))
-                 (update :version inc))))
+    (swap-tag-state! state-atom
+                     (fn [state]
+                       (-> state
+                           (update :tags (fnil conj []) {:id tag-id
+                                                         :label default-label})
+                           (assoc :next-tag-id (inc tag-id))
+                           (cond-> (:selected-var state)
+                             (update :tag-associations toggle-association
+                                     (:selected-var state) tag-id))
+                           (update :version inc))))
     tag-id))
 
 (deftest test-add-tag
@@ -274,13 +304,13 @@
 
 (defn- toggle-association!
   [state-atom tag-id]
-  (swap! state-atom
-         (fn [state]
-           (-> state
-               (cond-> (:selected-var state)
-                 (update :tag-associations toggle-association
-                         (:selected-var state) tag-id))
-               (update :version inc)))))
+  (swap-tag-state! state-atom
+                   (fn [state]
+                     (-> state
+                         (cond-> (:selected-var state)
+                           (update :tag-associations toggle-association
+                                   (:selected-var state) tag-id))
+                         (update :version inc)))))
 
 (deftest test-toggle-association!
   (let [var ["example.namespace" "name"]

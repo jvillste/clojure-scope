@@ -8,3 +8,4 @@
 /dev/
 /target/
 /.java-version
+/state.edn

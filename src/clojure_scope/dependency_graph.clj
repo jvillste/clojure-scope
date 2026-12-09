@@ -4,6 +4,7 @@
    [clojure-scope.call-tree :as call-tree]
    [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
+   [clojure-scope.state :as state]
    [clojure-scope.tag :as tag]
    [clojure-scope.ui :as ui]
    [clojure.string :as string]
@@ -1515,6 +1516,7 @@
         (is (= :spring-view (:type (first (:children scene)))))))))
 
 (defn spring-view [dependency-graph]
+  (state/load-state!)
   (let [{:keys [vars layout edges]} (clodin-spring-layout/graph-layout dependency-graph
                                                                        {:node-distance graph-node-distance})
         node-count (long (:node-count layout))
