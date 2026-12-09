@@ -461,22 +461,24 @@
          :mouse-event-handler (fn [_node event]
                                 (if (= :mouse-clicked (:type event))
                                   (do
-                                    (start-label-editing! state-atom (add-tag! state-atom))
+                                    (add-tag! state-atom)
                                     :stop)
                                   event))))
 
-(deftest test-add-tag-button-starts-editing-the-new-tag
-  (with-bindings (keyboard/state-bindings)
-    (let [state-atom (dependable-atom/atom {:tags []
-                                            :next-tag-id 0
-                                            :selected-var ["example.namespace" "name"]
-                                            :tag-associations {}
-                                            :editing-tag-id nil
-                                            :version 0})
-          button (create-add-tag-button state-atom (visuals/default-font))]
-      (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
-      (is (= [{:id 0 :label "new tag"}] (:tags @state-atom)))
-      (is (= 0 (:editing-tag-id @state-atom))))))
+(deftest test-add-tag-button-adds-and-associates-a-tag
+  (let [var ["example.namespace" "name"]
+        state-atom (dependable-atom/atom {:tags []
+                                          :next-tag-id 0
+                                          :selected-var var
+                                          :tag-associations {}
+                                          :editing-tag-id nil
+                                          :version 0})
+        button (create-add-tag-button state-atom (visuals/default-font))]
+    (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
+    (is (= [{:id 0 :label "new tag"}] (:tags @state-atom)))
+    (is (= {var #{0}} (:tag-associations @state-atom)))
+    (testing "does not start editing the label of the new tag"
+      (is (nil? (:editing-tag-id @state-atom))))))
 
 (defn tag-list
   "Returns a flow of the tag chips and the button that adds a tag. The chips
