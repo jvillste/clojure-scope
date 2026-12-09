@@ -975,12 +975,16 @@
 
 (defn- label-mouse-event-handler
   [state-atom var _node event]
-  (when (= :mouse-clicked (:type event))
-    (when-let [node-index (var-index @state-atom var)]
-      (select-node! state-atom node-index var)))
-  (if (= :mouse-clicked (:type event))
-    :stop
-    event))
+  ;; The click is handled only when the label is the target of the click, so
+  ;; that a panel drawn on top of the graph gets the click instead.
+  (let [clicked? (and (= :mouse-clicked (:type event))
+                      (not= :going-down (:handling-phase event)))]
+    (when clicked?
+      (when-let [node-index (var-index @state-atom var)]
+        (select-node! state-atom node-index var)))
+    (if clicked?
+      :stop
+      event)))
 
 (deftest test-label-selection-depth
   (let [state-atom (dependable-atom/atom {:selected-index nil
@@ -1114,11 +1118,94 @@
     (is (= 0 (:selected-index @state-atom)))
     (is (= [:example :label] (:local-id label-node)))))
 
+(defn- visible-content-rect
+  "Returns the part of the content that is inside the viewport. The content is
+  translated by the scroll offsets, so the visible part of the content starts
+  at the negated scroll offsets."
+  [scroll canvas-width canvas-height]
+  {:x (- (or (:x scroll) 0))
+   :y (- (or (:y scroll) 0))
+   :width canvas-width
+   :height canvas-height})
+
+(deftest test-visible-content-rect
+  (is (= {:x -100 :y -50 :width 1000 :height 500}
+         (visible-content-rect {:x 100 :y 50} 1000 500)))
+  (is (= {:x 0 :y 0 :width 1000 :height 500}
+         (visible-content-rect {} 1000 500))))
+
+(defn- label-culling-rect
+  "Returns the area where a label can still be visible in the viewport. A label
+  is placed at its top left corner and extends to the right and down, so the
+  area is expanded to the left and up by one viewport."
+  [visible-rect]
+  {:x (- (:x visible-rect) (:width visible-rect))
+   :y (- (:y visible-rect) (:height visible-rect))
+   :width (* 3 (:width visible-rect))
+   :height (* 3 (:height visible-rect))})
+
+(deftest test-label-culling-rect
+  (is (= {:x -1000 :y -500 :width 3000 :height 1500}
+         (label-culling-rect {:x 0 :y 0 :width 1000 :height 500}))))
+
+(defn- placement-in-rect?
+  [placement rectangle]
+  (let [[x y] placement]
+    (and (<= (:x rectangle) x (+ (:x rectangle) (:width rectangle)))
+         (<= (:y rectangle) y (+ (:y rectangle) (:height rectangle))))))
+
+(deftest test-placement-in-rect?
+  (let [rectangle {:x 0 :y 0 :width 10 :height 10}]
+    (is (placement-in-rect? [0 0] rectangle))
+    (is (placement-in-rect? [10 10] rectangle))
+    (is (not (placement-in-rect? [11 5] rectangle)))
+    (is (not (placement-in-rect? [-1 5] rectangle)))))
+
+(defn- visible-label-entries
+  "Returns the [node-index placement] pairs of the labels that can be visible in
+  the culling rectangle. Labels outside it are not compiled at all, which keeps
+  panning cheap even when the graph has many labels."
+  [label-node-indices placements culling-rect]
+  (filterv (fn [[_ placement]]
+             (placement-in-rect? placement culling-rect))
+           (map vector label-node-indices placements)))
+
+(deftest test-visible-label-entries
+  (is (= [[0 [10 10]] [2 [20 20]]]
+         (visible-label-entries [0 1 2]
+                                [[10 10] [500 500] [20 20]]
+                                {:x 0 :y 0 :width 100 :height 100}))))
+
 (defn- label-layer-make-layout
-  [node]
-  (assoc node :children
-         (placing/place-children (:children node)
-                                 (:placements node))))
+  "Places the labels and drops the ones that are outside the visible area, so
+  that labels that are not on the screen are not rendered."
+  [{:keys [visible-rect] :as node}]
+  (let [placed-children (placing/place-children (:children node)
+                                                (:placements node))]
+    (assoc node :children
+           (if visible-rect
+             (filterv (fn [child]
+                        (scene-graph/rectangle-intersection visible-rect child))
+                      placed-children)
+             placed-children))))
+
+(deftest test-label-layer-make-layout-culls-labels-outside-the-visible-area
+  (let [label-layer {:type :label-layer
+                     :visible-rect {:x 0 :y 0 :width 100 :height 100}
+                     :children [{:type :label :width 20 :height 10}
+                                {:type :label :width 20 :height 10}
+                                {:type :label :width 20 :height 10}]
+                     :placements [[10 10]
+                                  [500 500]
+                                  [90 90]]}]
+    (testing "keeps only the labels that are visible"
+      (is (= [[10 10] [90 90]]
+             (mapv (juxt :x :y)
+                   (:children (label-layer-make-layout label-layer))))))
+    (testing "keeps all the labels when the visible area is not known"
+      (is (= [[10 10] [500 500] [90 90]]
+             (mapv (juxt :x :y)
+                   (:children (label-layer-make-layout (dissoc label-layer :visible-rect)))))))))
 
 (defn- graph-view-node
   [state-atom ^floats positions visible-node-indices visible-edges
@@ -1158,17 +1245,24 @@
                                     (filter visible-nodes)
                                     sort)
             tag-colors-by-id (tag/tag-colors tags)
-            placements (mapv (fn [node-index]
-                               (let [x (+ (double translate-x)
-                                          (* (double (aget positions (int (* 2 node-index))))
-                                             (double label-scale)))
-                                     y (- (double translate-y)
-                                          (* (double (aget positions (int (inc (* 2 node-index)))))
-                                             (double label-scale)))]
-                                 [(Math/round (+ x 6.0))
-                                  (Math/round (- y 10.0))]))
-                             label-node-indices)
-            children (mapv (fn [node-index]
+            all-placements (mapv (fn [node-index]
+                                   (let [x (+ (double translate-x)
+                                              (* (double (aget positions (int (* 2 node-index))))
+                                                 (double label-scale)))
+                                         y (- (double translate-y)
+                                              (* (double (aget positions (int (inc (* 2 node-index)))))
+                                                 (double label-scale)))]
+                                     [(Math/round (+ x 6.0))
+                                      (Math/round (- y 10.0))]))
+                                 label-node-indices)
+            visible-rect (visible-content-rect @(:scroll-state-atom state)
+                                               canvas-width
+                                               canvas-height)
+            label-entries (visible-label-entries label-node-indices
+                                                 all-placements
+                                                 (label-culling-rect visible-rect))
+            placements (mapv second label-entries)
+            children (mapv (fn [[node-index _]]
                              ;; The local id keeps the id and the compilation
                              ;; path of the label stable when other labels
                              ;; appear or disappear, so that the rendered
@@ -1185,12 +1279,13 @@
                                      tags
                                      tag-colors-by-id
                                      (get tag-associations (nth vars node-index) #{})]})
-                           label-node-indices)
+                           label-entries)
             label-layer {:type :label-layer
                          :width content-width
                          :height content-height
                          :children children
                          :placements placements
+                         :visible-rect visible-rect
                          :available-area-for-children (fn [label-layer _available-width _available-height]
                                                         (repeat (count (:children label-layer))
                                                                 {:available-width 10000
@@ -1329,6 +1424,49 @@
                                            "No source available")))
                   text-nodes))))
 
+(defn- bottom-panel
+  "Places the child in the bottom half of the window so that the graph can use
+  the whole window under it. Mouse clicks and wheel events that are not on the
+  widgets of the panel are stopped so that they do not reach the graph under
+  the panel."
+  [panel-height child]
+  {:type ::bottom-panel
+   :z 1
+   :y panel-height
+   :children [child]
+   :get-size (fn [_node available-width _available-height]
+               {:width available-width
+                :height panel-height})
+   :available-area-for-children (fn [_node available-width _available-height]
+                                  [{:available-width available-width
+                                    :available-height panel-height}])
+   :make-layout (fn [node]
+                  (update node :children
+                          (fn [[child]]
+                            [(placing/place-child child
+                                                  0
+                                                  0
+                                                  (:width node)
+                                                  (:height node))])))
+   :mouse-event-handler (fn [_node event]
+                          (if (and (contains? #{:mouse-clicked :mouse-wheel-rotated}
+                                              (:type event))
+                                   (not= :going-down (:handling-phase event)))
+                            :stop
+                            event))})
+
+(deftest test-bottom-panel-places-the-child-in-the-bottom-half
+  (with-bindings (view-compiler/state-bindings)
+    (let [panel (bottom-panel 500 {:type :panel :width 100 :height 50})]
+      (is (= 500 (:y panel)))
+      (is (= {:width 1000 :height 500}
+             ((:get-size panel) panel 1000 1000)))
+      (is (= [{:available-width 1000 :available-height 500}]
+             ((:available-area-for-children panel) panel 1000 1000)))
+      (let [laid-out ((:make-layout panel) (assoc panel :width 1000 :height 500))]
+        (is (= [[0 0]]
+               (mapv (juxt :x :y) (:children laid-out))))))))
+
 (defn- spring-scene
   [state-atom]
   (let [graph-scene {:type :spring-view
@@ -1337,13 +1475,15 @@
                      :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
                      :can-gain-focus? true
                      :mouse-event-handler [spring-view-mouse-event-handler state-atom]}]
-    ;; The graph is always the first child of the split so that the
+    ;; The graph always uses the whole window and the source panel is drawn on
+    ;; top of its lower half. The graph stays the first child so that the
     ;; compilation paths of the graph stay the same when the source view
     ;; appears or disappears. Otherwise every node in the graph would be
     ;; compiled again and the rendered label images could not be reused.
-    (layouts/vertical-split graph-scene
-                            (when (:selected-var @state-atom)
-                              (source-view state-atom)))))
+    (layouts/superimpose graph-scene
+                         (when (:selected-var @state-atom)
+                           (bottom-panel (quot (:canvas-height @state-atom) 2)
+                                         (source-view state-atom))))))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
   (let [state-atom (dependable-atom/atom
@@ -1383,7 +1523,7 @@
                                           (max 1 (* 2 node-count 4))))
                              (range simulation-front-buffer-count))
         [initial-viewport-width initial-viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
-        initial-canvas-height (max 1 (long (quot initial-viewport-height 2)))
+        initial-canvas-height initial-viewport-height
         position-array (float-array (int (element-count node-count)))
         _ (copy-positions-to-array! (:positions layout) position-array node-count)
         initial-content (graph-content-transform initial-viewport-width initial-canvas-height
@@ -1436,20 +1576,22 @@
                       canvas-width canvas-height]} state
               [viewport-width viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
               new-canvas-width viewport-width
-              new-canvas-height (max 1 (long (quot viewport-height 2)))]
+              new-canvas-height viewport-height]
           (when (and last-window-width
                      (or (not= viewport-width last-window-width)
                          (not= viewport-height last-window-height)))
-            (swap! scroll-state-atom
-                   (fn [scroll]
-                     (-> scroll
-                         (update :x + (/ (- (double new-canvas-width) (double canvas-width)) 2.0))
-                         (update :y + (/ (- (double new-canvas-height) (double canvas-height)) 2.0)))))
             (swap! state-atom assoc
                    :last-window-width viewport-width
                    :last-window-height viewport-height))
           (when (or (not= new-canvas-width canvas-width)
                     (not= new-canvas-height canvas-height))
+            ;; Keep the view centered when the area where the graph is drawn
+            ;; changes size, for example when the source panel is opened.
+            (swap! scroll-state-atom
+                   (fn [scroll]
+                     (-> scroll
+                         (update :x + (/ (- (double new-canvas-width) (double canvas-width)) 2.0))
+                         (update :y + (/ (- (double new-canvas-height) (double canvas-height)) 2.0)))))
             (swap! state-atom assoc
                    :canvas-width new-canvas-width
                    :canvas-height new-canvas-height))

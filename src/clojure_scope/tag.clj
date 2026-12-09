@@ -375,11 +375,15 @@
 
 (defn- graph-chip-mouse-event-handler
   [state-atom tag _node event]
-  (when (= :mouse-clicked (:type event))
-    (select-tag! state-atom (:id tag)))
-  (if (= :mouse-clicked (:type event))
-    :stop
-    event))
+  ;; The click is handled only when the chip is the target of the click, so
+  ;; that a panel drawn on top of the graph gets the click instead.
+  (let [clicked? (and (= :mouse-clicked (:type event))
+                      (not= :going-down (:handling-phase event)))]
+    (when clicked?
+      (select-tag! state-atom (:id tag)))
+    (if clicked?
+      :stop
+      event)))
 
 (deftest test-graph-chip-click-selects-the-tag
   (let [state-atom (dependable-atom/atom {:selected-index 1

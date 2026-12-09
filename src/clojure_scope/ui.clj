@@ -81,9 +81,12 @@
                                                    event)}))))
 
 (defn scroll-pane-mouse-event-handler [state-atom _node event]
+  ;; Handles the wheel on the way up so that a panel drawn on top of the scroll
+  ;; pane can stop the event before it reaches the pane.
   (when (and (= :mouse-wheel-rotated
                 (:type event))
-             (not (:meta event)))
+             (not (:meta event))
+             (not= :going-down (:handling-phase event)))
     (swap! state-atom
            update
            (if (:horizontal? event)
