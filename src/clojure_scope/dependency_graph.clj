@@ -1,5 +1,6 @@
 (ns clojure-scope.dependency-graph
   (:require
+   [clojure-scope.async-image :as async-image]
    [clojure-scope.call-tree :as call-tree]
    [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
@@ -958,10 +959,25 @@
                            simulation-total-iterations simulation-chunk-size
                            (max 0.01 (* 0.001 node-distance)))))))
 
+(defn- var-index
+  "Returns the index of the var in the state or nil when the var is not in the
+  graph."
+  [state var]
+  (first (keep-indexed (fn [index state-var]
+                         (when (= var state-var)
+                           index))
+                       (:vars state))))
+
+(deftest test-var-index
+  (is (= 1 (var-index {:vars [:a :b :c]} :b)))
+  (is (nil? (var-index {:vars [:a :b :c]} :d)))
+  (is (nil? (var-index {} :a))))
+
 (defn- label-mouse-event-handler
-  [state-atom var node-index _node event]
+  [state-atom var _node event]
   (when (= :mouse-clicked (:type event))
-    (select-node! state-atom node-index var))
+    (when-let [node-index (var-index @state-atom var)]
+      (select-node! state-atom node-index var)))
   (if (= :mouse-clicked (:type event))
     :stop
     event))
@@ -970,15 +986,16 @@
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
                                           :selection-depth 0
+                                          :vars [:a :b]
                                           :version 0})]
     (is (= :stop
-           (label-mouse-event-handler state-atom :a 0 nil
+           (label-mouse-event-handler state-atom :a nil
                                       {:type :mouse-clicked})))
     (is (= {:selected-index 0 :selection-depth 1}
            (select-keys @state-atom [:selected-index :selection-depth])))
-    (label-mouse-event-handler state-atom :a 0 nil {:type :mouse-clicked})
+    (label-mouse-event-handler state-atom :a nil {:type :mouse-clicked})
     (is (= 2 (:selection-depth @state-atom)))
-    (label-mouse-event-handler state-atom :b 1 nil {:type :mouse-clicked})
+    (label-mouse-event-handler state-atom :b nil {:type :mouse-clicked})
     (is (= {:selected-index 1 :selection-depth 1}
            (select-keys @state-atom [:selected-index :selection-depth])))
     (clear-selection! state-atom)
@@ -992,49 +1009,82 @@
                        Double/POSITIVE_INFINITY
                        Double/POSITIVE_INFINITY))
 
-(defn- create-label-node
-  ([state-atom var node-index color]
-   (create-label-node state-atom var node-index color [] {} #{}))
-  ([state-atom var node-index color tags tag-colors tag-ids]
-   (let [mouse-event-handler (fn [node event]
-                               (label-mouse-event-handler state-atom var node-index node event))
-         label-text (fn [string font]
-                      (assoc (text string color font)
-                             :mouse-event-handler mouse-event-handler
-                             :can-gain-focus? true))
-         var-tags (filter (fn [tag-definition]
-                            (contains? tag-ids (:id tag-definition)))
-                          tags)]
-     (assoc (layouts/with-margins 10 0 0 10
-              (layouts/vertically-2 {}
-                                    (label-text (str (second var)) spring-graph-font)
-                                    (label-text (str (first var)) small-spring-graph-font)
-                                    (when (seq var-tags)
-                                      (apply layouts/flow
-                                             (map (fn [tag-definition]
-                                                    [tag/create-graph-chip
-                                                     state-atom
-                                                     tag-definition
-                                                     (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
-                                                     small-spring-graph-font])
-                                                  var-tags)))))
-            :local-id var))))
+(defn- tags-of-var
+  [tags tag-ids]
+  (filterv (fn [tag-definition]
+             (contains? tag-ids (:id tag-definition)))
+           tags))
+
+(deftest test-tags-of-var
+  (let [tags [{:id 0 :label "first"}
+              {:id 1 :label "second"}
+              {:id 2 :label "third"}]]
+    (is (= [{:id 1 :label "second"}]
+           (tags-of-var tags #{1})))
+    (is (= [] (tags-of-var tags #{})))))
+
+(defn- label-content
+  "Builds the scene graph of a var label: the var name, the namespace and the
+  tags of the var."
+  [state-atom var color var-tags tag-colors]
+  (let [mouse-event-handler (fn [node event]
+                              (label-mouse-event-handler state-atom var node event))
+        label-text (fn [string font]
+                     (assoc (text string color font)
+                            :mouse-event-handler mouse-event-handler
+                            :can-gain-focus? true))]
+    (assoc (layouts/with-margins 10 0 0 10
+             (layouts/vertically-2 {}
+                                   (label-text (str (second var)) spring-graph-font)
+                                   (label-text (str (first var)) small-spring-graph-font)
+                                   (when (seq var-tags)
+                                     (apply layouts/flow
+                                            (map (fn [tag-definition]
+                                                   [tag/create-graph-chip
+                                                    state-atom
+                                                    tag-definition
+                                                    (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
+                                                    small-spring-graph-font])
+                                                 var-tags)))))
+           :local-id var)))
 
 (deftest test-label-text-does-not-wrap
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
                                           :selection-depth 0
                                           :version 0})
-        label-node (create-label-node state-atom
-                                      ["example.namespace" (apply str (repeat 300 "x"))]
-                                      0
-                                      [1.0 1.0 1.0])
+        label-node (label-content state-atom
+                                  ["example.namespace" (apply str (repeat 300 "x"))]
+                                  [1.0 1.0 1.0]
+                                  []
+                                  {})
         text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                            (tree-seq coll? seq label-node))]
     (is (= 2 (count text-nodes)))
     (is (every? #(= 1 (count (:rows %))) text-nodes))
     (is (= ["example.namespace" (apply str (repeat 300 "x"))]
            (:local-id label-node)))))
+
+(defn- create-label-node
+  ([state-atom var color]
+   (create-label-node state-atom var color [] {} #{}))
+  ([state-atom var color tags tag-colors tag-ids]
+   [async-image/async-image
+    (label-content state-atom
+                   var
+                   color
+                   (tags-of-var tags tag-ids)
+                   tag-colors)]))
+
+(deftest test-label-node-renders-through-the-async-image-component
+  (let [state-atom (dependable-atom/atom {:selected-index nil
+                                          :selected-var nil
+                                          :selection-depth 0
+                                          :version 0})
+        label-node (create-label-node state-atom [:example :label] [1.0 1.0 1.0])]
+    (is (= async-image/async-image (first label-node)))
+    (is (= [:example :label]
+           (:local-id (second label-node))))))
 
 (deftest test-background-click-only-clears-when-not-going-down
   (let [state-atom (dependable-atom/atom {:selected-index 0
@@ -1054,8 +1104,9 @@
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
                                           :selection-depth 0
+                                          :vars [[:example :label]]
                                           :version 0})
-        label-node (create-label-node state-atom [:example :label] 0 [1.0 1.0 1.0])
+        label-node (label-content state-atom [:example :label] [1.0 1.0 1.0] [] {})
         text-node (first (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                                  (tree-seq coll? seq label-node)))]
     (is (fn? (:mouse-event-handler text-node)))
@@ -1118,18 +1169,22 @@
                                   (Math/round (- y 10.0))]))
                              label-node-indices)
             children (mapv (fn [node-index]
-                             [create-label-node
-                              state-atom
-                              (nth vars node-index)
-                              node-index
-                              (if (= node-index selected-index)
-                                [1.0 0.82 0.3]
-                                (get (:namespace-colors state)
-                                     (var-namespace (nth vars node-index))
-                                     [1.0 1.0 1.0]))
-                              tags
-                              tag-colors-by-id
-                              (get tag-associations (nth vars node-index) #{})])
+                             ;; The local id keeps the id and the compilation
+                             ;; path of the label stable when other labels
+                             ;; appear or disappear, so that the rendered
+                             ;; label image can be reused.
+                             {:local-id (nth vars node-index)
+                              :node [create-label-node
+                                     state-atom
+                                     (nth vars node-index)
+                                     (if (= node-index selected-index)
+                                       [1.0 0.82 0.3]
+                                       (get (:namespace-colors state)
+                                            (var-namespace (nth vars node-index))
+                                            [1.0 1.0 1.0]))
+                                     tags
+                                     tag-colors-by-id
+                                     (get tag-associations (nth vars node-index) #{})]})
                            label-node-indices)
             label-layer {:type :label-layer
                          :width content-width
@@ -1282,9 +1337,42 @@
                      :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
                      :can-gain-focus? true
                      :mouse-event-handler [spring-view-mouse-event-handler state-atom]}]
-    (if (:selected-var @state-atom)
-      (layouts/vertical-split graph-scene (source-view state-atom))
-      graph-scene)))
+    ;; The graph is always the first child of the split so that the
+    ;; compilation paths of the graph stay the same when the source view
+    ;; appears or disappears. Otherwise every node in the graph would be
+    ;; compiled again and the rendered label images could not be reused.
+    (layouts/vertical-split graph-scene
+                            (when (:selected-var @state-atom)
+                              (source-view state-atom)))))
+
+(deftest test-spring-scene-keeps-the-graph-as-the-first-child
+  (let [state-atom (dependable-atom/atom
+                    {:settled? false
+                     :positions-array (float-array 0)
+                     :node-count 0
+                     :scale 1.0
+                     :canvas-width 1000
+                     :canvas-height 500
+                     :selected-index nil
+                     :selection-depth 0
+                     :vars []
+                     :edges []
+                     :selected-var nil
+                     :selected-tag-id nil
+                     :tags []
+                     :tag-associations {}
+                     :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                     :scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                     :version 0})]
+    (testing "without a selected var the graph is the only child"
+      (let [scene (spring-scene state-atom)]
+        (is (= 1 (count (:children scene))))
+        (is (= :spring-view (:type (first (:children scene)))))))
+    (testing "with a selected var the graph is still the first child"
+      (swap! state-atom assoc :selected-var ["example" "a"])
+      (let [scene (spring-scene state-atom)]
+        (is (= 2 (count (:children scene))))
+        (is (= :spring-view (:type (first (:children scene)))))))))
 
 (defn spring-view [dependency-graph]
   (let [{:keys [vars layout edges]} (clodin-spring-layout/graph-layout dependency-graph
