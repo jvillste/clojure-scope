@@ -5,6 +5,7 @@
             [clojure-scope.move-test]
             [clojure-scope.crossing-minimization]
             [clojure-scope.dependency-graph]
+            [clojure-scope.tag]
             [clojure-scope.clodin-spring-layout]
             [clojure-scope.core]
             [clojure.test :as test]))
@@ -17,6 +18,7 @@
                                              'clojure-scope.crossing-minimization
                                              'clojure-scope.core
                                              'clojure-scope.dependency-graph
+                                             'clojure-scope.tag
                                              'clojure-scope.clodin-spring-layout)]
     (when (pos? (+ fail error))
       (System/exit 1))))

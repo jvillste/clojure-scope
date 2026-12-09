@@ -3,6 +3,7 @@
    [clojure-scope.call-tree :as call-tree]
    [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
+   [clojure-scope.tag :as tag]
    [clojure-scope.ui :as ui]
    [clojure.string :as string]
    [clojure.test :refer [deftest is testing]]
@@ -328,21 +329,43 @@
                        2
                        (arrow-head-coordinates from to))]})
 
-(declare restart-simulation!)
+(declare restart-simulation! clear-selection!)
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
-  (when (and (= (:type event) :key-pressed)
-             (= :space (:key event))
-             (not (:is-auto-repeat event)))
-    (restart-simulation! state-atom))
-  (when (and (= (:type event) :key-pressed)
-             (= :meta (:key event)))
-    (swap! state-atom assoc :meta-down? true))
-  (when (and (= (:type event) :key-released)
-             (= :meta (:key event)))
-    (swap! state-atom assoc :meta-down? false)))
+  (cond
+    (and (= :key-pressed (:type event))
+         (:editing-tag-id @state-atom))
+    (tag/apply-label-edit-event! state-atom event)
 
-(declare anchored-zoom zoom-factor current-position-array clear-selection!)
+    (and (= :key-pressed (:type event))
+         (= :escape (:key event)))
+    (do
+      (clear-selection! state-atom)
+      :stop-propagation)
+
+    (and (= :key-pressed (:type event))
+         (= :space (:key event))
+         (not (:is-auto-repeat event)))
+    (do
+      (restart-simulation! state-atom)
+      event)
+
+    (and (= :key-pressed (:type event))
+         (= :meta (:key event)))
+    (do
+      (swap! state-atom assoc :meta-down? true)
+      event)
+
+    (and (= :key-released (:type event))
+         (= :meta (:key event)))
+    (do
+      (swap! state-atom assoc :meta-down? false)
+      event)
+
+    :else
+    event))
+
+(declare anchored-zoom zoom-factor current-position-array)
 
 (defn- wheel-zoom-multiplier
   [event]
@@ -696,6 +719,7 @@
                  (update state :selection-depth (fnil inc 1))
                  (assoc state :selected-index node-index
                         :selected-var var
+                        :selected-tag-id nil
                         :selection-depth 1))
                (update :version inc))))
   (reset-source-scroll! @state-atom))
@@ -704,10 +728,13 @@
   [state-atom]
   (swap! state-atom
          (fn [state]
-           (if (or (:selected-index state) (:selected-var state))
+           (if (or (:selected-index state)
+                   (:selected-var state)
+                   (:selected-tag-id state))
              (-> state
                  (assoc :selected-index nil
                         :selected-var nil
+                        :selected-tag-id nil
                         :selection-depth 0)
                  (update :version inc))
              state)))
@@ -919,18 +946,32 @@
                        Double/POSITIVE_INFINITY))
 
 (defn- create-label-node
-  [state-atom var node-index color]
-  (let [mouse-event-handler (fn [node event]
-                              (label-mouse-event-handler state-atom var node-index node event))
-        label-text (fn [string font]
-                     (assoc (text string color font)
-                            :mouse-event-handler mouse-event-handler
-                            :can-gain-focus? true))]
-    (assoc (layouts/with-margins 10 0 0 10
-             (layouts/vertically-2 {}
-                                   (label-text (str (second var)) spring-graph-font)
-                                   (label-text (str (first var)) small-spring-graph-font)))
-           :local-id var)))
+  ([state-atom var node-index color]
+   (create-label-node state-atom var node-index color [] {} #{}))
+  ([state-atom var node-index color tags tag-colors tag-ids]
+   (let [mouse-event-handler (fn [node event]
+                               (label-mouse-event-handler state-atom var node-index node event))
+         label-text (fn [string font]
+                      (assoc (text string color font)
+                             :mouse-event-handler mouse-event-handler
+                             :can-gain-focus? true))
+         var-tags (filter (fn [tag-definition]
+                            (contains? tag-ids (:id tag-definition)))
+                          tags)]
+     (assoc (layouts/with-margins 10 0 0 10
+              (layouts/vertically-2 {}
+                                    (label-text (str (second var)) spring-graph-font)
+                                    (label-text (str (first var)) small-spring-graph-font)
+                                    (when (seq var-tags)
+                                      (apply layouts/flow
+                                             (map (fn [tag-definition]
+                                                    [tag/create-graph-chip
+                                                     state-atom
+                                                     tag-definition
+                                                     (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
+                                                     small-spring-graph-font])
+                                                  var-tags)))))
+            :local-id var))))
 
 (deftest test-label-text-does-not-wrap
   (let [state-atom (dependable-atom/atom {:selected-index nil
@@ -943,7 +984,7 @@
                                       [1.0 1.0 1.0])
         text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                            (tree-seq coll? seq label-node))]
-    (is (= 1 (count text-nodes)))
+    (is (= 2 (count text-nodes)))
     (is (every? #(= 1 (count (:rows %))) text-nodes))
     (is (= ["example.namespace" (apply str (repeat 300 "x"))]
            (:local-id label-node)))))
@@ -1000,8 +1041,11 @@
 (defn- graph-content
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
-                canvas-width canvas-height selected-index selection-depth vars edges] :as state} @state-atom
-        visible-nodes (visible-node-indices node-count edges selected-index selection-depth)
+                canvas-width canvas-height selected-index selection-depth
+                selected-tag-id vars edges tags tag-associations] :as state} @state-atom
+        visible-nodes (if selected-tag-id
+                        (tag/tag-var-indices vars tag-associations selected-tag-id)
+                        (visible-node-indices node-count edges selected-index selection-depth))
         shown-edges (visible-edges edges visible-nodes)
         ^floats positions (current-position-array state)
         {content-width :width
@@ -1012,10 +1056,14 @@
         (graph-content-transform canvas-width canvas-height
                                  positions node-count scale)]
     (if (and settled? positions-array)
-      (let [label-node-indices (->> (labelled-node-indices edges positions label-scale)
-                                    #_(range node-count)
-                                    (filter visible-nodes)
-                                    sort)
+      (let [label-node-indices (if selected-tag-id
+                                 (sort visible-nodes)
+                                 (->> (concat (labelled-node-indices edges positions label-scale)
+                                              (tag/tagged-node-indices vars tag-associations))
+                                      (filter visible-nodes)
+                                      distinct
+                                      sort))
+            tag-colors-by-id (tag/tag-colors tags)
             placements (mapv (fn [node-index]
                                (let [x (+ (double translate-x)
                                           (* (double (aget positions (int (* 2 node-index))))
@@ -1035,7 +1083,10 @@
                                 [1.0 0.82 0.3]
                                 (get (:namespace-colors state)
                                      (var-namespace (nth vars node-index))
-                                     [1.0 1.0 1.0]))])
+                                     [1.0 1.0 1.0]))
+                              tags
+                              tag-colors-by-id
+                              (get tag-associations (nth vars node-index) #{})])
                            label-node-indices)
             label-layer {:type :label-layer
                          :width content-width
@@ -1147,30 +1198,38 @@
   [state-atom]
   (let [{:keys [selected-var]} @state-atom
         source (source-code-for-var selected-var)]
-    (fill-available-area
-     (layouts/box 10
-                  (visuals/rectangle-2 :fill-color [0.0 0.0 0.0 0.55]
-                                       :corner-arc-radius 20)
-                  (source-scroll-view
-                   (:source-scroll-state-atom @state-atom)
-                   (layouts/vertically-2 {}
-                                         (if source
-                                           (for [row (string/split source #"\n")]
-                                             (source-text row))
-                                           (when selected-var
-                                             (source-text (str "No source available for "
-                                                               (var-label selected-var)))))))
-                  {:fill-width? true
-                   :fill-height? true}))))
+    (layouts/fill :down
+                  (tag/tag-list state-atom small-spring-graph-font)
+                  (fill-available-area
+                   (layouts/box 10
+                                (visuals/rectangle-2 :fill-color [0.0 0.0 0.0 0.55]
+                                                     :corner-arc-radius 20)
+                                (source-scroll-view
+                                 (:source-scroll-state-atom @state-atom)
+                                 (layouts/vertically-2 {}
+                                                       (if source
+                                                         (for [row (string/split source #"\n")]
+                                                           (source-text row))
+                                                         (when selected-var
+                                                           (source-text (str "No source available for "
+                                                                             (var-label selected-var)))))))
+                                {:fill-width? true
+                                 :fill-height? true})))))
 
 (deftest test-source-view-has-no-prompt-without-selection
   (let [state-atom (dependable-atom/atom
                     {:selected-var nil
+                     :tags []
+                     :tag-associations {}
                      :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})})
         source-node (source-view state-atom)
         text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                            (tree-seq coll? seq source-node))]
-    (is (empty? text-nodes))))
+    (is (not-any? (fn [text-node]
+                    (and (:string text-node)
+                         (string/includes? (:string text-node)
+                                           "No source available")))
+                  text-nodes))))
 
 (defn- spring-scene
   [state-atom]
@@ -1199,34 +1258,35 @@
         initial-content (graph-content-transform initial-viewport-width initial-canvas-height
                                                  position-array node-count 1.0)
         state-atom (dependable-atom/atom
-                    {:front-segments front-segments
-                     :front-index 0
-                     :position-array position-array
-                     :positions-array nil
-                     :version 0
-                     :settled? false
-                     :vars vars
-                     :namespace-colors (namespace-colors vars)
-                     :edges edges
-                     :node-count node-count
-                     :scale 1.0
-                     :meta-down? false
-                     :selected-index nil
-                     :selected-var nil
-                     :selection-depth 0
-                     :scroll-state-atom (dependable-atom/atom
-                                         (centered-scroll initial-viewport-width initial-canvas-height
-                                                          (:width initial-content) (:height initial-content)))
-                     :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
-                     :last-window-width initial-viewport-width
-                     :last-window-height initial-viewport-height
-                     :canvas-width initial-viewport-width
-                     :canvas-height initial-canvas-height
-                     :simulation-running? false
-                     :simulation-error nil
-                     :layout layout
-                     :node-distance graph-node-distance
-                     :position-lock (Object.)})]
+                    (merge {:front-segments front-segments
+                            :front-index 0
+                            :position-array position-array
+                            :positions-array nil
+                            :version 0
+                            :settled? false
+                            :vars vars
+                            :namespace-colors (namespace-colors vars)
+                            :edges edges
+                            :node-count node-count
+                            :scale 1.0
+                            :meta-down? false
+                            :selected-index nil
+                            :selected-var nil
+                            :selection-depth 0
+                            :scroll-state-atom (dependable-atom/atom
+                                                (centered-scroll initial-viewport-width initial-canvas-height
+                                                                 (:width initial-content) (:height initial-content)))
+                            :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                            :last-window-width initial-viewport-width
+                            :last-window-height initial-viewport-height
+                            :canvas-width initial-viewport-width
+                            :canvas-height initial-canvas-height
+                            :simulation-running? false
+                            :simulation-error nil
+                            :layout layout
+                            :node-distance graph-node-distance
+                            :position-lock (Object.)}
+                           (tag/initial-state)))]
     (copy-positions! (:positions layout) (nth front-segments 0) node-count)
     (if (pos? node-count)
       (do
