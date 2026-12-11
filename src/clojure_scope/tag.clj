@@ -784,7 +784,7 @@
                                fallback-color
                                false
                                (visuals/default-font))
-        editor (second (:children chip))]
+        editor (-> chip :children first :children second)]
     (is (= [:tag 0] (:local-id chip)))
     (is (= text-editor/text-editor (first editor)))
     (is (= "label" (second editor)))
@@ -800,15 +800,16 @@
                                fallback-color
                                false
                                (visuals/default-font))
-        editor (second (:children chip))]
+        editor (-> chip :children first :children second)]
     (is (true? (:editing? (nth editor 3))))))
 
 (defn- create-add-tag-button
   [state-atom font]
-  (assoc (layouts/box add-button-margin
-                      (visuals/rectangle-2 :fill-color add-button-color
-                                           :corner-arc-radius chip/corner-arc-radius)
-                      (chip/text "+" chip/text-color font))
+  (assoc (layouts/with-margin chip/outer-margin
+           (layouts/box add-button-margin
+                        (visuals/rectangle-2 :fill-color add-button-color
+                                             :corner-arc-radius chip/corner-arc-radius)
+                        (chip/text "+" chip/text-color font)))
          :local-id :add-tag
          :mouse-event-handler (fn [_node event]
                                 (if (= :mouse-clicked (:type event))

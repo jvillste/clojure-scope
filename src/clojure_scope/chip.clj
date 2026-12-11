@@ -12,6 +12,10 @@
 (def ^:private border-line-width 2)
 (def ^:private margin 4)
 
+(def outer-margin
+  "The free space around a chip."
+  3)
+
 (def text-color
   "The color of the text of a chip."
   [1.0 1.0 1.0])
@@ -52,12 +56,13 @@
   "Returns a chip with the given local id, color and child. A selected chip is
   drawn with a border."
   [local-id color selected? child mouse-event-handler]
-  (assoc (layouts/box margin
-                      (visuals/rectangle-2 :fill-color (background-color color selected?)
-                                           :draw-color (when selected? border-color)
-                                           :line-width (if selected? border-line-width 0)
-                                           :corner-arc-radius corner-arc-radius)
-                      child)
+  (assoc (layouts/with-margin outer-margin
+           (layouts/box margin
+                        (visuals/rectangle-2 :fill-color (background-color color selected?)
+                                             :draw-color (when selected? border-color)
+                                             :line-width (if selected? border-line-width 0)
+                                             :corner-arc-radius corner-arc-radius)
+                        child))
          :local-id local-id
          :mouse-event-handler mouse-event-handler))
 
@@ -70,9 +75,23 @@
                                (fn [_node _event]))
                          :children
                          first
+                         :children
+                         first
                          :draw-color))]
     (is (= border-color (draw-color true)))
     (is (nil? (draw-color false)))))
+
+(deftest test-node-has-outer-margin
+  (is (= {:left-margin outer-margin
+          :right-margin outer-margin
+          :top-margin outer-margin
+          :bottom-margin outer-margin}
+         (select-keys (node [:tag 0]
+                            [0.5 0.5 0.5]
+                            false
+                            (text "tag" text-color (visuals/default-font))
+                            (fn [_node _event]))
+                      [:left-margin :right-margin :top-margin :bottom-margin]))))
 
 (defn command-click?
   "Returns true when the event has the command key down."
