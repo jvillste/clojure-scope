@@ -1,0 +1,287 @@
+(ns clojure-scope.group-layout
+  "Layout of the dependency graph in groups. Every var belongs to a group. The
+  vars of each group are laid out with the spring layout, and the groups are
+  then laid out so that groups whose vars depend on each other end up near each
+  other."
+  (:require
+   [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
+   [clojure-scope.tag :as tag]
+   [clojure.test :refer [deftest is testing]])
+  (:import
+   (java.util Random)))
+
+(def ^:private layout-iterations 2000)
+
+(defn namespace-groups
+  "Returns the namespace of every var."
+  [vars]
+  (mapv first vars))
+
+(deftest test-namespace-groups
+  (is (= ["example.a" "example.b" "example.a"]
+         (namespace-groups [["example.a" "x"]
+                            ["example.b" "y"]
+                            ["example.a" "z"]])))
+  (is (= [] (namespace-groups []))))
+
+(defn leaf-tags-below
+  "Returns the tags below the parent tag that do not have child tags. Returns
+  the parent tag itself when it has no tags below it."
+  [tags parent-tag-id]
+  (let [descendant-tag-ids (disj (tag/with-descendant-tag-ids tags #{parent-tag-id})
+                                 parent-tag-id)
+        leaf-tags (filterv (fn [tag-definition]
+                             (and (contains? descendant-tag-ids (:id tag-definition))
+                                  (empty? (tag/child-tags tags (:id tag-definition)))))
+                           tags)]
+    (if (seq leaf-tags)
+      leaf-tags
+      (filterv (fn [tag-definition]
+                 (= (:id tag-definition) parent-tag-id))
+               tags))))
+
+(deftest test-leaf-tags-below
+  (let [tags [{:id 0 :label "parent"}
+              {:id 1 :label "intermediate" :parent-tag-ids #{0}}
+              {:id 2 :label "leaf" :parent-tag-ids #{1}}
+              {:id 3 :label "other leaf" :parent-tag-ids #{0}}
+              {:id 4 :label "unrelated"}]]
+    (testing "returns the leaves of the subtree"
+      (is (= [{:id 2 :label "leaf" :parent-tag-ids #{1}}
+              {:id 3 :label "other leaf" :parent-tag-ids #{0}}]
+             (leaf-tags-below tags 0))))
+    (testing "returns a leaf parent tag itself"
+      (is (= [{:id 3 :label "other leaf" :parent-tag-ids #{0}}]
+             (leaf-tags-below tags 3))))
+    (testing "returns nothing for an unknown tag"
+      (is (= [] (leaf-tags-below tags 9))))))
+
+(defn tag-groups
+  "Returns the group of every var. The groups are the leaf tags below the
+  parent tag. A var that belongs to many groups is put in the one with the
+  smallest id. A var that does not belong to any group is put in the
+  :ungrouped group."
+  [vars tag-associations tags parent-tag-id]
+  (let [leaf-tag-ids (set (map :id (leaf-tags-below tags parent-tag-id)))]
+    (mapv (fn [var]
+            (or (first (sort (filter leaf-tag-ids (get tag-associations var #{}))))
+                :ungrouped))
+          vars)))
+
+(deftest test-tag-groups
+  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"] ["example.b" "w"]]
+        tags [{:id 0 :label "parent"}
+              {:id 1 :label "first leaf" :parent-tag-ids #{0}}
+              {:id 2 :label "second leaf" :parent-tag-ids #{0}}]
+        tag-associations {["example.a" "x"] #{1}
+                          ["example.a" "y"] #{1 2}
+                          ["example.b" "z"] #{0}
+                          ["example.b" "w"] #{}}]
+    (is (= [1 1 :ungrouped :ungrouped]
+           (tag-groups vars tag-associations tags 0)))))
+
+(defn- neighbours
+  [node-count edges]
+  (reduce (fn [neighbours [from-index to-index]]
+            (-> neighbours
+                (update from-index (fnil conj []) to-index)
+                (update to-index (fnil conj []) from-index)))
+          (vec (repeat node-count []))
+          edges))
+
+(defn- local-layout-positions
+  "Lays a small graph out with the native spring layout and returns its
+  positions."
+  [node-count edges node-distance ^Random random]
+  (let [layout (clodin-spring-layout/layout-buffers (neighbours node-count edges))]
+    (try
+      (clodin-spring-layout/write-positions!
+       layout
+       (clodin-spring-layout/random-initial-positions node-count node-distance random))
+      (clodin-spring-layout/run-simulation! layout node-distance layout-iterations)
+      (finally
+        (.close (:arena layout))))))
+
+(defn- centered-positions
+  [positions]
+  (if (empty? positions)
+    []
+    (let [node-count (count positions)
+          centroid-x (/ (reduce + (map first positions)) node-count)
+          centroid-y (/ (reduce + (map second positions)) node-count)]
+      (mapv (fn [[x y]]
+              [(- (double x) centroid-x)
+               (- (double y) centroid-y)])
+            positions))))
+
+(defn- median-radius
+  "Returns the median distance of the positions from the origin."
+  [positions]
+  (if (empty? positions)
+    0.0
+    (let [radii (vec (sort (map (fn [[x y]]
+                                  (Math/hypot (double x) (double y)))
+                                positions)))
+          middle (quot (count radii) 2)]
+      (if (odd? (count radii))
+        (double (nth radii middle))
+        (/ (+ (double (nth radii (dec middle)))
+              (double (nth radii middle)))
+           2.0)))))
+
+(defn- scaled-to-radius
+  "Returns the positions scaled so that their median distance from the
+  origin is the given radius."
+  [positions radius]
+  (let [current-radius (median-radius positions)]
+    (if (pos? current-radius)
+      (let [scale (/ (double radius) current-radius)]
+        (mapv (fn [[x y]]
+                [(* scale (double x))
+                 (* scale (double y))])
+              positions))
+      positions)))
+
+(defn- clamped-to-radius
+  "Returns the positions moved to the given maximum distance from the origin."
+  [positions maximum-radius]
+  (mapv (fn [[x y]]
+          (let [radius (Math/hypot (double x) (double y))]
+            (if (> radius (double maximum-radius))
+              (let [scale (/ (double maximum-radius) radius)]
+                [(* scale (double x))
+                 (* scale (double y))])
+              [(double x) (double y)])))
+        positions))
+
+(defn- position-distance
+  [[first-x first-y] [second-x second-y]]
+  (Math/hypot (- (double first-x) (double second-x))
+              (- (double first-y) (double second-y))))
+
+(defn- median-nearest-neighbor-distance
+  "Returns the median distance from a position to its nearest other
+  position."
+  [positions]
+  (if (< (count positions) 2)
+    0.0
+    (let [distances (vec (sort (map-indexed
+                                (fn [index position]
+                                  (apply min
+                                         (keep (fn [[other-index other-position]]
+                                                 (when (not= index other-index)
+                                                   (position-distance position other-position)))
+                                               (map-indexed vector positions))))
+                                positions)))]
+      (double (nth distances (quot (count distances) 2))))))
+
+(defn group-layout-positions
+  "Returns a vector of [x y] positions for node-count nodes. The groups vector
+  gives the group of every node. Every group is laid out on its own, and the
+  groups are then laid out so that groups with edges between them end up near
+  each other."
+  ([node-count edges groups node-distance]
+   (group-layout-positions node-count edges groups node-distance (Random.)))
+  ([node-count edges groups node-distance ^Random random]
+   (if (zero? (long node-count))
+     []
+     (let [group-keys (sort-by str (distinct groups))
+           group-index-by-key (zipmap group-keys (range))
+           node-indices-by-group (group-by (fn [node-index]
+                                             (group-index-by-key (nth groups node-index)))
+                                           (range node-count))
+           groups-data (mapv (fn [group-index]
+                               (let [node-indices (vec (node-indices-by-group group-index))
+                                     index-in-group (zipmap node-indices (range))
+                                     local-edges (->> edges
+                                                      (keep (fn [[from-index to-index]]
+                                                              (when (and (index-in-group from-index)
+                                                                         (index-in-group to-index))
+                                                                [(index-in-group from-index)
+                                                                 (index-in-group to-index)])))
+                                                      distinct
+                                                      vec)
+                                     local-positions (centered-positions
+                                                      (local-layout-positions (count node-indices)
+                                                                              local-edges
+                                                                              node-distance
+                                                                              random))
+                                     target-radius (* 0.5
+                                                      (double node-distance)
+                                                      (Math/sqrt (double (count node-indices))))
+                                     positions (clamped-to-radius
+                                                (scaled-to-radius local-positions
+                                                                  target-radius)
+                                                (* 2.0 target-radius))]
+                                 {:node-indices node-indices
+                                  :positions positions
+                                  :radius target-radius}))
+                             (range (count group-keys)))
+           group-edges (->> edges
+                            (keep (fn [[from-index to-index]]
+                                    (let [from-group (group-index-by-key (nth groups from-index))
+                                          to-group (group-index-by-key (nth groups to-index))]
+                                      (when (not= from-group to-group)
+                                        [from-group to-group]))))
+                            distinct
+                            vec)
+           maximum-radius (reduce max
+                                  (double node-distance)
+                                  (map :radius groups-data))
+           spacing (+ (* 3.0 maximum-radius)
+                      (double node-distance))
+           raw-group-centers (centered-positions
+                              (local-layout-positions (count groups-data)
+                                                      group-edges
+                                                      spacing
+                                                      random))
+           desired-center-distance (* 4.0 maximum-radius)
+           nearest-neighbor-distance (median-nearest-neighbor-distance raw-group-centers)
+           center-scale (if (pos? nearest-neighbor-distance)
+                          (/ desired-center-distance nearest-neighbor-distance)
+                          1.0)
+           target-center-radius (* 0.5
+                                   desired-center-distance
+                                   (Math/sqrt (double (count groups-data))))
+           group-centers (clamped-to-radius
+                          (mapv (fn [[x y]]
+                                  [(* center-scale (double x))
+                                   (* center-scale (double y))])
+                                raw-group-centers)
+                          (* 2.0 target-center-radius))
+           positions (vec (repeat node-count [0.0 0.0]))]
+       (reduce (fn [positions [{:keys [node-indices] :as group} center]]
+                 (reduce (fn [positions [node-index [x y]]]
+                           (assoc positions
+                                  node-index
+                                  [(+ (double (first center)) (double x))
+                                   (+ (double (second center)) (double y))]))
+                         positions
+                         (map vector node-indices (:positions group))))
+               positions
+               (map vector groups-data group-centers))))))
+
+(deftest test-group-layout-positions
+  (let [distance (fn [[first-x first-y] [second-x second-y]]
+                   (Math/hypot (- first-x second-x)
+                               (- first-y second-y)))
+        positions (group-layout-positions 4
+                                          [[0 1] [2 3] [1 2]]
+                                          [:first :first :second :second]
+                                          10
+                                          (Random. 1))
+        nearest-group (fn [node-index]
+                        (let [other-indices (remove #{node-index} (range 4))
+                              nearest-index (apply min-key (fn [other-index]
+                                                             (distance (nth positions node-index)
+                                                                       (nth positions other-index)))
+                                                   other-indices)]
+                          (nth [:first :first :second :second] nearest-index)))]
+    (is (= 4 (count positions)))
+    (is (every? (fn [[x y]]
+                  (and (Double/isFinite (double x))
+                       (Double/isFinite (double y))))
+                positions))
+    (testing "the nearest node of every node is in the same group"
+      (is (= [:first :first :second :second]
+             (mapv nearest-group (range 4)))))))

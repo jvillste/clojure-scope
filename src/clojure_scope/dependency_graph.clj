@@ -2,8 +2,10 @@
   (:require
    [clojure-scope.async-renderer :as async-renderer]
    [clojure-scope.call-tree :as call-tree]
+   [clojure-scope.chip :as chip]
    [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
+   [clojure-scope.group-layout :as group-layout]
    [clojure-scope.namespace-filter :as namespace-filter]
    [clojure-scope.state :as state]
    [clojure-scope.tag :as tag]
@@ -337,7 +339,8 @@
                        2
                        (arrow-head-coordinates from to))]})
 
-(declare restart-simulation! clear-selection!)
+(declare restart-simulation! clear-selection! apply-group-layout!
+         current-group-layout-signature)
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
   (cond
@@ -353,7 +356,12 @@
          (not (:is-auto-repeat event))
          (not (:handled? event)))
     (do
-      (restart-simulation! state-atom)
+      (let [state @state-atom
+            signature (when (:group-layout? state)
+                        (current-group-layout-signature state))]
+        (if signature
+          (apply-group-layout! state-atom signature)
+          (restart-simulation! state-atom)))
       event)
 
     (and (= :key-pressed (:type event))
@@ -880,6 +888,165 @@
              state)))
   (reset-source-scroll! @state-atom))
 
+(def ^:private group-layout-button-color [0.5 0.35 0.65])
+
+(defn- current-group-layout-signature
+  "Returns the selection that determines the grouping, or nil when nothing
+  that can be grouped is selected."
+  [state]
+  (cond
+    (seq (namespace-filter/selected-namespaces state))
+    [:namespace]
+
+    (:selected-tag-id state)
+    [:tag (:selected-tag-id state)]
+
+    :else
+    nil))
+
+(deftest test-current-group-layout-signature
+  (is (= [:namespace]
+         (current-group-layout-signature {:selected-namespaces #{"example.a"}})))
+  (is (= [:tag 3]
+         (current-group-layout-signature {:selected-tag-id 3})))
+  (is (nil? (current-group-layout-signature {}))))
+
+(defn- groups-for-state
+  [state]
+  (let [selected-namespaces (namespace-filter/selected-namespaces state)
+        selected-tag-id (:selected-tag-id state)]
+    (cond
+      (seq selected-namespaces)
+      (group-layout/namespace-groups (:vars state))
+
+      selected-tag-id
+      (group-layout/tag-groups (:vars state)
+                               (:tag-associations state)
+                               (:tags state)
+                               selected-tag-id))))
+
+(defn- interleaved-positions
+  [positions]
+  (float-array (mapcat identity positions)))
+
+(deftest test-interleaved-positions
+  (is (= [1.0 2.0 3.0 4.0]
+         (vec (interleaved-positions [[1.0 2.0] [3.0 4.0]]))))
+  (is (= [] (vec (interleaved-positions [])))))
+
+(defn- apply-group-layout!
+  "Lays the graph out in groups and stores the result as the settled
+  positions. Cancels a running monolithic simulation."
+  [state-atom signature]
+  (let [state @state-atom
+        groups (groups-for-state state)]
+    (when groups
+      (let [node-count (count (:vars state))
+            positions (group-layout/group-layout-positions node-count
+                                                           (:edges state)
+                                                           groups
+                                                           (:node-distance state))
+            positions-array (interleaved-positions positions)
+            canvas-width (:canvas-width state)
+            canvas-height (:canvas-height state)
+            {content-width :width content-height :height}
+            (graph-content-transform canvas-width canvas-height
+                                     positions-array node-count (:scale state))]
+        (when-let [scroll-state-atom (:scroll-state-atom state)]
+          (reset! scroll-state-atom
+                  (centered-scroll canvas-width canvas-height
+                                   content-width content-height)))
+        (swap! state-atom
+               (fn [state]
+                 (-> state
+                     (assoc :positions-array positions-array
+                            :group-layout-signature signature
+                            :group-layout? true
+                            :settled? true
+                            :simulation-running? false
+                            :simulation-token (Object.))
+                     (update :version inc))))))))
+
+(deftest test-apply-group-layout!
+  (let [state-atom (dependable-atom/atom
+                    {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+                     :edges [[0 1] [1 2]]
+                     :tags []
+                     :tag-associations {}
+                     :selected-namespaces #{"example.a"}
+                     :node-distance 10
+                     :canvas-width 1000
+                     :canvas-height 1000
+                     :scale 1.0
+                     :position-lock (Object.)
+                     :simulation-token (Object.)
+                     :group-layout? true
+                     :version 0})]
+    (apply-group-layout! state-atom [:namespace])
+    (let [state @state-atom]
+      (is (= 6 (count (:positions-array state))))
+      (is (true? (:settled? state)))
+      (is (false? (:simulation-running? state)))
+      (is (= [:namespace] (:group-layout-signature state))))))
+
+(deftest test-apply-group-layout-does-nothing-without-a-grouping-selection
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "x"]]
+                                          :edges []
+                                          :tags []
+                                          :tag-associations {}
+                                          :node-distance 10
+                                          :version 0})]
+    (apply-group-layout! state-atom nil)
+    (is (nil? (:positions-array @state-atom)))))
+
+(defn- set-group-layout!
+  [state-atom enabled?]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc :group-layout? enabled?
+                      :group-layout-signature nil)
+               (update :version inc)))))
+
+(deftest test-set-group-layout
+  (let [state-atom (dependable-atom/atom {:group-layout? false
+                                          :group-layout-signature [:tag 1]
+                                          :version 0})]
+    (set-group-layout! state-atom true)
+    (is (true? (:group-layout? @state-atom)))
+    (is (nil? (:group-layout-signature @state-atom)))))
+
+(defn- toggle-group-layout!
+  [state-atom]
+  (let [enabled? (not (:group-layout? @state-atom))]
+    (set-group-layout! state-atom enabled?)
+    (when-not enabled?
+      (restart-simulation! state-atom))))
+
+(defn- group-layout-button
+  [state-atom font]
+  (chip/node :group-layout
+             group-layout-button-color
+             (:group-layout? @state-atom)
+             (chip/text "group layout" chip/text-color font)
+             (fn [_node event]
+               (if (= :mouse-clicked (:type event))
+                 (do
+                   (toggle-group-layout! state-atom)
+                   :stop)
+                 event))))
+
+(deftest test-group-layout-button-toggles-the-group-layout
+  (let [state-atom (dependable-atom/atom {:group-layout? false
+                                          :group-layout-signature nil
+                                          :simulation-running? true
+                                          :version 0})
+        button (group-layout-button state-atom (visuals/default-font))]
+    (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
+    (is (true? (:group-layout? @state-atom)))
+    ((:mouse-event-handler button) button {:type :mouse-clicked})
+    (is (false? (:group-layout? @state-atom)))))
+
 (defn- node-index-at-event
   [state visible-node-indices event]
   (when (and (number? (:local-x event))
@@ -967,72 +1134,87 @@
   [layout state-atom node-distance total-iterations chunk-size settle-threshold]
   (let [^MemorySegment positions (:positions layout)
         node-count (long (:node-count layout))
+        token (:simulation-token @state-atom)
         simulation-start-nanoseconds (System/nanoTime)]
     (doto (Thread.
            (fn []
              (try
                (loop [iteration 0
                       small-delta-count 0]
-                 (if (or (>= iteration (long total-iterations))
-                         (>= small-delta-count settled-chunk-count))
+                 (cond
+                   (not (identical? token (:simulation-token @state-atom)))
+                   nil
+
+                   (or (>= iteration (long total-iterations))
+                       (>= small-delta-count settled-chunk-count))
                    (let [positions-array (float-array (int (element-count node-count)))]
                      (copy-positions-to-array! positions positions-array node-count)
                      (swap! state-atom
                             (fn [state]
-                              (-> state
-                                  (assoc :settled? true
-                                         :positions-array positions-array
-                                         :simulation-running? false)
-                                  (update :version inc)))))
+                              (if (identical? token (:simulation-token state))
+                                (-> state
+                                    (assoc :settled? true
+                                           :positions-array positions-array
+                                           :simulation-running? false)
+                                    (update :version inc))
+                                state))))
+
+                   :else
                    (let [steps (long (min chunk-size (- total-iterations iteration)))]
                      (clodin-spring-layout/run-simulation-chunk! layout node-distance
                                                                  iteration total-iterations
                                                                  steps)
-                     (let [iteration-after (+ iteration steps)
-                           state @state-atom
-                           previous-index (long (:front-index state))
-                           target-index (long (mod (inc previous-index)
-                                                   (count (:front-segments state))))
-                           target-segment (nth (:front-segments state) target-index)
-                           previous-segment (nth (:front-segments state) previous-index)]
-                       (locking (:position-lock state)
-                         (copy-positions! positions target-segment node-count))
-                       (let [delta (max-segment-delta previous-segment target-segment node-count)]
-                         (swap! state-atom
-                                (fn [state]
-                                  (-> state
-                                      (assoc :front-index target-index)
-                                      (update :version inc))))
-                         (let [elapsed-nanoseconds (- (System/nanoTime) simulation-start-nanoseconds)
-                               target-nanoseconds (* 1000000 simulation-target-duration-milliseconds)
-                               desired-nanoseconds (* target-nanoseconds
-                                                      (/ (double iteration-after)
-                                                         (double total-iterations)))
-                               sleep-milliseconds (long (/ (max 0 (- desired-nanoseconds elapsed-nanoseconds))
-                                                           1000000))]
-                           (when (pos? sleep-milliseconds)
-                             (Thread/sleep sleep-milliseconds)))
-                         (recur iteration-after
-                                (if (< delta settle-threshold)
-                                  (inc small-delta-count)
-                                  0)))))))
+                     (when (identical? token (:simulation-token @state-atom))
+                       (let [iteration-after (+ iteration steps)
+                             state @state-atom
+                             previous-index (long (:front-index state))
+                             target-index (long (mod (inc previous-index)
+                                                     (count (:front-segments state))))
+                             target-segment (nth (:front-segments state) target-index)
+                             previous-segment (nth (:front-segments state) previous-index)]
+                         (locking (:position-lock state)
+                           (copy-positions! positions target-segment node-count))
+                         (let [delta (max-segment-delta previous-segment target-segment node-count)]
+                           (swap! state-atom
+                                  (fn [state]
+                                    (-> state
+                                        (assoc :front-index target-index)
+                                        (update :version inc))))
+                           (let [elapsed-nanoseconds (- (System/nanoTime) simulation-start-nanoseconds)
+                                 target-nanoseconds (* 1000000 simulation-target-duration-milliseconds)
+                                 desired-nanoseconds (* target-nanoseconds
+                                                        (/ (double iteration-after)
+                                                           (double total-iterations)))
+                                 sleep-milliseconds (long (/ (max 0 (- desired-nanoseconds elapsed-nanoseconds))
+                                                             1000000))]
+                             (when (pos? sleep-milliseconds)
+                               (Thread/sleep sleep-milliseconds)))
+                           (recur iteration-after
+                                  (if (< delta settle-threshold)
+                                    (inc small-delta-count)
+                                    0))))))))
                (catch Throwable throwable
                  (println "spring layout simulation failed:" throwable)
-                 (swap! state-atom assoc
-                        :settled? true
-                        :simulation-error throwable
-                        :simulation-running? false)))))
+                 (swap! state-atom
+                        (fn [state]
+                          (if (identical? token (:simulation-token state))
+                            (assoc state
+                                   :settled? true
+                                   :simulation-error throwable
+                                   :simulation-running? false)
+                            state)))))))
       (.setDaemon true)
       (.start))))
 
 (defn- restart-simulation!
   [state-atom]
   (let [{:keys [simulation-running? layout node-distance
-                front-segments position-lock]} @state-atom
-        node-count (long (:node-count layout))]
+                front-segments position-lock]} @state-atom]
     (when (and (not simulation-running?)
-               (pos? node-count))
-      (let [initial-positions (clodin-spring-layout/random-initial-positions node-count
+               layout
+               (pos? (long (:node-count layout))))
+      (let [node-count (long (:node-count layout))
+            initial-positions (clodin-spring-layout/random-initial-positions node-count
                                                                              node-distance)
             target-segment (nth front-segments 0)]
         (clodin-spring-layout/write-positions! layout initial-positions)
@@ -1045,7 +1227,8 @@
                             :positions-array nil
                             :settled? false
                             :simulation-running? true
-                            :simulation-error nil)
+                            :simulation-error nil
+                            :simulation-token (Object.))
                      (update :version inc))))
         (start-simulation! layout state-atom node-distance
                            simulation-total-iterations simulation-chunk-size
@@ -1582,12 +1765,13 @@
   (let [state @state-atom
         canvas-height (:canvas-height state)
         panel-height (max minimum-tag-filter-panel-height
-                          (quot canvas-height 3))]
+                          (quot canvas-height 2))]
     (bottom-panel (- canvas-height panel-height)
                   panel-height
                   (bottom-aligned
                    (layouts/with-margin 10
                      (layouts/vertically-2 {}
+                                           (layouts/flow (group-layout-button state-atom small-spring-graph-font))
                                            (tag/tag-filter-list state-atom small-spring-graph-font)
                                            (namespace-filter/namespace-filter-list
                                             state-atom
@@ -1697,6 +1881,9 @@
                             :selected-index nil
                             :selected-var nil
                             :selection-depth 0
+                            :group-layout? false
+                            :group-layout-signature nil
+                            :simulation-token (Object.)
                             :selected-namespace nil
                             :selected-namespaces #{}
                             :scroll-state-atom (dependable-atom/atom
@@ -1753,6 +1940,12 @@
           (when-not settled?
             (animation/time!)
             (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
+          (when (:group-layout? @state-atom)
+            (let [state @state-atom
+                  signature (current-group-layout-signature state)]
+              (when (and signature
+                         (not= signature (:group-layout-signature state)))
+                (apply-group-layout! state-atom signature))))
           (spring-scene state-atom)))
       {::state-atom state-atom})))
 

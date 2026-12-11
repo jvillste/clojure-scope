@@ -142,7 +142,7 @@
           {}
           tags))
 
-(defn- child-tags
+(defn child-tags
   "Returns the tags that have the given tag as a parent."
   [tags tag-id]
   (get (child-tags-by-id tags) tag-id []))

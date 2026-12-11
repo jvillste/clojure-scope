@@ -1,6 +1,7 @@
 (ns clojure-scope.test-runner
   (:require [clojure-scope.call-tree]
             [clojure-scope.chip]
+            [clojure-scope.group-layout]
             [clojure-scope.core-test]
             [clojure-scope.line-region-test]
             [clojure-scope.move-test]
@@ -18,6 +19,7 @@
 (defn -main [& _]
   (let [{:keys [fail error]} (test/run-tests 'clojure-scope.call-tree
                                              'clojure-scope.chip
+                                             'clojure-scope.group-layout
                                              'clojure-scope.core-test
                                              'clojure-scope.line-region-test
                                              'clojure-scope.move-test
