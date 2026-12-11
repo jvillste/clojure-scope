@@ -197,12 +197,79 @@
                                               (->> (:var-definitions analysis)
                                                    (map clojure-scope/var-definition-to-var)))))
 
-(do (def font-size 40)
-    (def spring-graph-font (font/create-by-name "CourierNewPSMT" font-size))
-    (def small-spring-graph-font (font/create-by-name "CourierNewPSMT" (int (* 0.6 font-size)))))
+(def ^:private default-font-size 40)
+(def ^:private minimum-font-size 10)
+(def ^:private maximum-font-size 120)
+(def ^:private font-size-step 2)
+
+(def ^:private font-size-atom (atom default-font-size))
+(def ^:private fonts-by-size-atom (atom {}))
+
+(defn- create-font
+  "Returns the font of the graph text in the given size. Falls back to a
+  built-in monospaced font when the named font is not installed."
+  [size]
+  (or (font/create-by-name "CourierNewPSMT" size)
+      (font/built-in-font {:name :monospaced
+                           :size size})))
+
+(defn- fonts-for-current-size
+  "Returns the graph fonts for the current font size. The fonts are cached so
+  that the same font objects are used while the size stays the same."
+  []
+  (let [size (long @font-size-atom)]
+    (or (get @fonts-by-size-atom size)
+        (let [fonts {:font (create-font size)
+                     :small-font (create-font (max 1 (long (* 0.6 (double size)))))}]
+          (swap! fonts-by-size-atom assoc size fonts)
+          fonts))))
+
+(defn spring-graph-font
+  "Returns the font of the graph labels."
+  []
+  (:font (fonts-for-current-size)))
+
+(defn small-spring-graph-font
+  "Returns the smaller font used for namespaces, chips and source code."
+  []
+  (:small-font (fonts-for-current-size)))
+
+(defn- change-font-size!
+  "Changes the font size by the given amount within the allowed range and
+  updates the view."
+  [state-atom amount]
+  (reset! font-size-atom
+          (max (long minimum-font-size)
+               (min (long maximum-font-size)
+                    (+ (long @font-size-atom) (long amount)))))
+  (swap! state-atom update :version inc))
+
+(deftest test-change-font-size!
+  (let [previous-font-size @font-size-atom
+        state-atom (dependable-atom/atom {:version 0})]
+    (try
+      (reset! font-size-atom default-font-size)
+      (change-font-size! state-atom font-size-step)
+      (is (= (+ default-font-size font-size-step) @font-size-atom))
+      (is (= 1 (:version @state-atom)))
+      (change-font-size! state-atom -10000)
+      (is (= minimum-font-size @font-size-atom))
+      (change-font-size! state-atom 10000)
+      (is (= maximum-font-size @font-size-atom))
+      (finally
+        (reset! font-size-atom previous-font-size)))))
+
+(deftest test-spring-graph-fonts-are-cached
+  (let [previous-font-size @font-size-atom]
+    (try
+      (reset! font-size-atom 41)
+      (is (identical? (spring-graph-font) (spring-graph-font)))
+      (is (identical? (small-spring-graph-font) (small-spring-graph-font)))
+      (finally
+        (reset! font-size-atom previous-font-size)))))
 
 (defn spring-graph-text [string & [{:keys [color]}]]
-  (visuals/text-area string (or color [1.0 1.0 1.0]) spring-graph-font))
+  (visuals/text-area string (or color [1.0 1.0 1.0]) (spring-graph-font)))
 
 (defn- var-namespace
   [var]
@@ -365,6 +432,20 @@
       event)
 
     (and (= :key-pressed (:type event))
+         (or (:meta? event) (:control? event))
+         (contains? #{:equals :plus :add} (:key event)))
+    (do
+      (change-font-size! state-atom font-size-step)
+      :stop-propagation)
+
+    (and (= :key-pressed (:type event))
+         (or (:meta? event) (:control? event))
+         (contains? #{:minus :subtract} (:key event)))
+    (do
+      (change-font-size! state-atom (- font-size-step))
+      :stop-propagation)
+
+    (and (= :key-pressed (:type event))
          (= :meta (:key event)))
     (do
       (swap! state-atom assoc :meta-down? true)
@@ -426,6 +507,30 @@
                                                {:type :key-pressed
                                                 :key :escape})))
     (is (= #{} (tag/selected-tag-ids @state-atom)))))
+
+(deftest test-command-plus-and-minus-change-the-font-size
+  (let [previous-font-size @font-size-atom
+        state-atom (dependable-atom/atom {:version 0})]
+    (try
+      (reset! font-size-atom default-font-size)
+      (is (= :stop-propagation
+             (spring-view-keyboard-event-handler
+              state-atom
+              nil
+              {:type :key-pressed
+               :key :equals
+               :meta? true})))
+      (is (= (+ default-font-size font-size-step) @font-size-atom))
+      (is (= :stop-propagation
+             (spring-view-keyboard-event-handler
+              state-atom
+              nil
+              {:type :key-pressed
+               :key :minus
+               :meta? true})))
+      (is (= default-font-size @font-size-atom))
+      (finally
+        (reset! font-size-atom previous-font-size)))))
 
 (deftest test-space-does-not-restart-the-simulation-when-a-child-handled-it
   (let [state-atom (dependable-atom/atom {:simulation-running? true
@@ -509,24 +614,23 @@
 (def ^:private maximum-zoom 200.0)
 
 (def ^:private label-zoom-threshold
-  "The zoom level, as a factor of the default 100 percent, above which the
-  node labels are shown."
+  "The zoom level above which the node labels are shown."
   30.0)
 
 (defn- labelled-node-indices
   "Returns the node indices that show a label. The labels are shown when the
-  zoom is over 100 percent."
+  zoom is over label-zoom-threshold."
   [node-count zoom]
   (if (> (double zoom) (double label-zoom-threshold))
     (set (range node-count))
     #{}))
 
 (deftest test-labelled-node-indices
-  (is (= #{0 1 2} (labelled-node-indices 3 2.0)))
-  (is (= #{0 1 2} (labelled-node-indices 3 1.01)))
-  (is (= #{} (labelled-node-indices 3 1.0)))
+  (is (= #{0 1 2} (labelled-node-indices 3 (* 2.0 label-zoom-threshold))))
+  (is (= #{0 1 2} (labelled-node-indices 3 (+ label-zoom-threshold 0.01))))
+  (is (= #{} (labelled-node-indices 3 label-zoom-threshold)))
   (is (= #{} (labelled-node-indices 3 0.5)))
-  (is (= #{} (labelled-node-indices 0 2.0))))
+  (is (= #{} (labelled-node-indices 0 (* 2.0 label-zoom-threshold)))))
 
 (defn- current-viewport-size
   [fallback-width fallback-height]
@@ -1303,8 +1407,8 @@
                             :can-gain-focus? true))]
     (assoc (layouts/with-margins 10 0 0 10
              (layouts/vertically-2 {}
-                                   (label-text (str (second var)) spring-graph-font)
-                                   (label-text (str (first var)) small-spring-graph-font)
+                                   (label-text (str (second var)) (spring-graph-font))
+                                   (label-text (str (first var)) (small-spring-graph-font))
                                    (when (seq var-tags)
                                      (apply layouts/flow
                                             (map (fn [tag-definition]
@@ -1312,7 +1416,7 @@
                                                     state-atom
                                                     tag-definition
                                                     (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
-                                                    small-spring-graph-font])
+                                                    (small-spring-graph-font)])
                                                  var-tags)))))
            :local-id var)))
 
@@ -1639,7 +1743,7 @@
   [row]
   (visuals/static-text row
                        [1.0 1.0 1.0]
-                       spring-graph-font
+                       (spring-graph-font)
                        Double/POSITIVE_INFINITY
                        Double/POSITIVE_INFINITY))
 
@@ -1654,7 +1758,7 @@
   (let [{:keys [selected-var]} @state-atom
         source (source-code-for-var selected-var)]
     (layouts/fill :down
-                  (tag/tag-list state-atom small-spring-graph-font)
+                  (tag/tag-list state-atom (small-spring-graph-font))
                   (fill-available-area
                    (layouts/box 10
                                 (visuals/rectangle-2 :fill-color [0.0 0.0 0.0 0.55]
@@ -1760,12 +1864,12 @@
                   (bottom-aligned
                    (layouts/with-margin 10
                      (layouts/vertically-2 {}
-                                           (layouts/flow (group-layout-button state-atom small-spring-graph-font))
-                                           (tag/tag-filter-list state-atom small-spring-graph-font)
+                                           (layouts/flow (group-layout-button state-atom (small-spring-graph-font)))
+                                           (tag/tag-filter-list state-atom (small-spring-graph-font))
                                            (namespace-filter/namespace-filter-list
                                             state-atom
                                             (:namespace-colors state)
-                                            small-spring-graph-font)))))))
+                                            (small-spring-graph-font))))))))
 
 (defn- spring-scene
   [state-atom]
