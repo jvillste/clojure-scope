@@ -543,9 +543,9 @@
 
 (def ^:private graph-padding 60.0)
 (def ^:private graph-node-distance 50)
-(def ^:private simulation-total-iterations 5000)
+(def ^:private simulation-total-iterations 10000)
 (def ^:private simulation-chunk-size 25)
-(def ^:private simulation-target-duration-milliseconds 10000)
+(def ^:private simulation-target-duration-milliseconds 1)
 (def ^:private simulation-front-buffer-count 3)
 (def ^:private animation-wake-up-milliseconds 16)
 (def ^:private settled-chunk-count 3)
