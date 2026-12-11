@@ -79,7 +79,7 @@
                 (color/hsluv-to-rgb (mod (* hue-golden-angle (double (:id tag)))
                                          360.0)
                                     0.72
-                                    0.55)]))
+                                    0.35)]))
         tags))
 
 (deftest test-tag-colors

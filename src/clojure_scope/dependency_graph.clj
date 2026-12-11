@@ -230,7 +230,7 @@
                                      (/ (* 360.0 (double index))
                                         (double namespace-count))
                                      0.7
-                                     0.85)]))
+                                     0.55)]))
           namespaces)))
 
 (deftest test-var-label

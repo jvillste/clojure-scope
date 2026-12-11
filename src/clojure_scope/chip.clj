@@ -6,15 +6,15 @@
    [flow-gl.gui.visuals :as visuals]
    [fungl.layouts :as layouts]))
 
-(def ^:private unselected-color-factor 0.35)
+(def ^:private unselected-color-factor 0.60)
 
 (def ^:private border-color [1.0 1.0 1.0 1.0])
 (def ^:private border-line-width 2)
-(def ^:private margin 4)
+(def ^:private margin 10)
 
 (def outer-margin
   "The free space around a chip."
-  3)
+  5)
 
 (def text-color
   "The color of the text of a chip."
@@ -22,7 +22,7 @@
 
 (def corner-arc-radius
   "The radius of the rounded corners of a chip."
-  8)
+  30)
 
 (defn text
   "Returns a chip text that does not wrap."
