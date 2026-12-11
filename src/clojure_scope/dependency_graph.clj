@@ -505,7 +505,7 @@
 (def ^:private graph-canvas-width 1000)
 (def ^:private graph-canvas-height 1000)
 (def ^:private zoom-factor 1.1)
-(def ^:private minimum-zoom 1)
+(def ^:private minimum-zoom 0.5)
 (def ^:private maximum-zoom 200.0)
 
 (def ^:private minimum-label-edge-length 300.0)
