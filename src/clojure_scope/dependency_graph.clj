@@ -511,7 +511,7 @@
 (def ^:private label-zoom-threshold
   "The zoom level, as a factor of the default 100 percent, above which the
   node labels are shown."
-  1.0)
+  30.0)
 
 (defn- labelled-node-indices
   "Returns the node indices that show a label. The labels are shown when the
