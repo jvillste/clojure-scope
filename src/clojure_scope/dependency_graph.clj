@@ -433,14 +433,14 @@
 
     (and (= :key-pressed (:type event))
          (or (:meta? event) (:control? event))
-         (contains? #{:equals :plus :add} (:key event)))
+         (contains? #{:minus} (:key event)))
     (do
       (change-font-size! state-atom font-size-step)
       :stop-propagation)
 
     (and (= :key-pressed (:type event))
          (or (:meta? event) (:control? event))
-         (contains? #{:minus :subtract} (:key event)))
+         (contains? #{:slash} (:key event)))
     (do
       (change-font-size! state-atom (- font-size-step))
       :stop-propagation)
