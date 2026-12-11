@@ -1,12 +1,3 @@
-# parent tags
-- allow tags to have tags. Those are called "parent tags".
-- When listing tags, show them hierarchically. A tag can show up many
-  times if it has many parent tags.
-- When a parent tag is selected, show all nodes that have that tag or
-  any tag that is tagged with it transitively.
-- update state.edn and tag feature tags with new "feature" tag. Do
-  other similar tag grouping if you see it appropriate.
-
 # namespaces
 - list namespaces at the bottom of the screen like tags
 - allow selecting a namespace and then render only the nodes belonging

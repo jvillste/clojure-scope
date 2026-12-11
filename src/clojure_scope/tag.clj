@@ -153,6 +153,189 @@
     (is (= #{2} (tag-var-indices vars associations 2)))
     (is (= #{} (tag-var-indices vars associations 3)))))
 
+(defn- child-tags-by-id
+  "Returns a map from a tag id to the tags that have it as a parent."
+  [tags]
+  (reduce (fn [children-by-id tag]
+            (reduce (fn [children-by-id parent-tag-id]
+                      (update children-by-id parent-tag-id (fnil conj []) tag))
+                    children-by-id
+                    (:parent-tag-ids tag)))
+          {}
+          tags))
+
+(defn- child-tags
+  "Returns the tags that have the given tag as a parent."
+  [tags tag-id]
+  (get (child-tags-by-id tags) tag-id []))
+
+(deftest test-child-tags
+  (let [tags [{:id 0 :label "parent"}
+              {:id 1 :label "child" :parent-tag-ids #{0}}
+              {:id 2 :label "other"}]]
+    (is (= [{:id 1 :label "child" :parent-tag-ids #{0}}]
+           (child-tags tags 0)))
+    (is (= [] (child-tags tags 2)))))
+
+(defn with-descendant-tag-ids
+  "Returns the given tag ids together with the ids of all the tags that are
+  tagged with them transitively."
+  [tags tag-ids]
+  (let [children-by-id (child-tags-by-id tags)]
+    (loop [pending (seq tag-ids)
+           found (set tag-ids)]
+      (if-let [tag-id (first pending)]
+        (let [new-child-ids (remove found (map :id (get children-by-id tag-id)))]
+          (recur (concat (rest pending) new-child-ids)
+                 (into found new-child-ids)))
+        found))))
+
+(deftest test-with-descendant-tag-ids
+  (let [tags [{:id 0 :label "feature"}
+              {:id 1 :label "graph" :parent-tag-ids #{0}}
+              {:id 2 :label "layout" :parent-tag-ids #{1}}
+              {:id 3 :label "tagging" :parent-tag-ids #{0}}
+              {:id 4 :label "other"}]]
+    (is (= #{0 1 2 3} (with-descendant-tag-ids tags #{0})))
+    (is (= #{1 2} (with-descendant-tag-ids tags #{1})))
+    (is (= #{2} (with-descendant-tag-ids tags #{2})))
+    (is (= #{0 1 2 3 4} (with-descendant-tag-ids tags #{0 4})))
+    (is (= #{} (with-descendant-tag-ids tags #{}))))
+  (testing "a cycle does not loop forever"
+    (let [tags [{:id 0 :label "first" :parent-tag-ids #{1}}
+                {:id 1 :label "second" :parent-tag-ids #{0}}]]
+      (is (= #{0 1} (with-descendant-tag-ids tags #{0}))))))
+
+(defn- tags-with-parent-tag-ids
+  [tags tag-id parent-tag-ids]
+  (mapv (fn [tag]
+          (if (= (:id tag) tag-id)
+            (if (empty? parent-tag-ids)
+              (dissoc tag :parent-tag-ids)
+              (assoc tag :parent-tag-ids parent-tag-ids))
+            tag))
+        tags))
+
+(defn toggle-parent-tag
+  "Adds the parent tag to the tag or removes it when the tag already has the
+  parent. A relation that would make a cycle in the tag hierarchy is not
+  added."
+  [tags parent-tag-id child-tag-id]
+  (let [child-tag (some (fn [tag]
+                          (when (= (:id tag) child-tag-id)
+                            tag))
+                        tags)
+        parent-tag-ids (set (:parent-tag-ids child-tag))]
+    (cond
+      (nil? child-tag)
+      tags
+
+      (contains? parent-tag-ids parent-tag-id)
+      (tags-with-parent-tag-ids tags child-tag-id (disj parent-tag-ids parent-tag-id))
+
+      (or (= parent-tag-id child-tag-id)
+          (contains? (with-descendant-tag-ids tags #{child-tag-id}) parent-tag-id))
+      tags
+
+      :else
+      (tags-with-parent-tag-ids tags child-tag-id (conj parent-tag-ids parent-tag-id)))))
+
+(deftest test-toggle-parent-tag
+  (let [tags [{:id 0 :label "parent"}
+              {:id 1 :label "child"}
+              {:id 2 :label "grand child"}]]
+    (testing "adds and removes a parent"
+      (let [tags-with-parent (toggle-parent-tag tags 0 1)]
+        (is (= [{:id 0 :label "parent"}
+                {:id 1 :label "child" :parent-tag-ids #{0}}
+                {:id 2 :label "grand child"}]
+               tags-with-parent))
+        (is (= tags (toggle-parent-tag tags-with-parent 0 1)))))
+    (testing "does not make a tag its own parent"
+      (is (= tags (toggle-parent-tag tags 1 1))))
+    (testing "does not add a cycle"
+      (let [tags-with-parent (toggle-parent-tag tags 0 1)
+            tags-with-grand-parent (toggle-parent-tag tags-with-parent 1 2)]
+        (is (= tags-with-grand-parent
+               (toggle-parent-tag tags-with-grand-parent 2 0)))))
+    (testing "ignores an unknown tag"
+      (is (= tags (toggle-parent-tag tags 0 7))))))
+
+(defn- root-tags
+  "Returns the tags that do not have an existing parent tag."
+  [tags]
+  (let [tag-ids (set (map :id tags))]
+    (filterv (fn [tag]
+               (not-any? tag-ids (:parent-tag-ids tag)))
+             tags)))
+
+(defn- tag-subtree
+  [children-by-id path tag]
+  {:tag tag
+   :children (into []
+                   (mapcat (fn [child]
+                             (when-not (contains? (conj path (:id tag)) (:id child))
+                               [(tag-subtree children-by-id
+                                             (conj path (:id tag))
+                                             child)])))
+                   (get children-by-id (:id tag)))})
+
+(defn- unlisted-tags
+  "Returns the tags that are not in the forest, which happens when the parent
+  relations of the tags form a cycle without a root tag."
+  [trees tags]
+  (let [listed-tag-ids (into #{}
+                             (mapcat (fn [tree]
+                                       (map (comp :id :tag)
+                                            (tree-seq (comp seq :children)
+                                                      :children
+                                                      tree))))
+                             trees)]
+    (remove (fn [tag] (contains? listed-tag-ids (:id tag))) tags)))
+
+(defn tag-forest
+  "Returns the tags as a forest of nested tag maps. The children of a tag are
+  under its :children key. A tag that has many parents shows up under every
+  parent tag."
+  [tags]
+  (let [children-by-id (child-tags-by-id tags)
+        trees (mapv (fn [tag]
+                      (tag-subtree children-by-id #{} tag))
+                    (root-tags tags))]
+    (into trees
+          (map (fn [tag] {:tag tag :children []}))
+          (unlisted-tags trees tags))))
+
+(deftest test-tag-forest
+  (let [entries-of (fn [trees]
+                     (letfn [(entries [depth tree]
+                               (cons [depth (:id (:tag tree))]
+                                     (mapcat (fn [child]
+                                               (entries (inc depth) child))
+                                             (:children tree))))]
+                       (mapcat (fn [tree]
+                                 (entries 0 tree))
+                               trees)))]
+    (is (= [] (tag-forest [])))
+    (let [tags [{:id 0 :label "feature"}
+                {:id 1 :label "graph" :parent-tag-ids #{0}}
+                {:id 2 :label "layout" :parent-tag-ids #{1}}
+                {:id 3 :label "tagging" :parent-tag-ids #{0}}
+                {:id 4 :label "other"}]]
+      (is (= [[0 0] [1 1] [2 2] [1 3] [0 4]]
+             (entries-of (tag-forest tags)))))
+    (testing "a tag with many parents shows up under every parent"
+      (let [tags [{:id 0 :label "first"}
+                  {:id 1 :label "second"}
+                  {:id 2 :label "shared" :parent-tag-ids #{0 1}}]]
+        (is (= [[0 0] [1 2] [0 1] [1 2]]
+               (entries-of (tag-forest tags))))))
+    (testing "tags in a cycle are shown at the root level"
+      (let [tags [{:id 0 :label "first" :parent-tag-ids #{1}}
+                  {:id 1 :label "second" :parent-tag-ids #{0}}]]
+        (is (= [[0 0] [0 1]]
+               (entries-of (tag-forest tags))))))))
+
 (defn selected-tag-ids
   "Returns the tag ids selected for filtering the graph."
   [state]
@@ -167,16 +350,24 @@
   (is (= #{} (selected-tag-ids {}))))
 
 (defn tag-var-indices-for-tag-ids
-  "Returns the indices of the vars that are associated with every given tag."
-  [vars tag-associations tag-ids]
-  (let [tag-ids (set tag-ids)]
-    (into #{}
-          (keep-indexed (fn [index var]
-                          (let [var-tag-ids (get tag-associations var #{})]
-                            (when (or (empty? tag-ids)
-                                      (every? var-tag-ids tag-ids))
-                              index))))
-          vars)))
+  "Returns the indices of the vars that are associated with every given tag.
+  A var matches a tag when it is associated with the tag or with any tag
+  that is tagged with the tag transitively."
+  ([vars tag-associations tag-ids]
+   (tag-var-indices-for-tag-ids vars tag-associations [] tag-ids))
+  ([vars tag-associations tags tag-ids]
+   (let [tag-groups (mapv (fn [tag-id]
+                            (with-descendant-tag-ids tags #{tag-id}))
+                          tag-ids)]
+     (into #{}
+           (keep-indexed (fn [index var]
+                           (let [var-tag-ids (get tag-associations var #{})]
+                             (when (or (empty? tag-groups)
+                                       (every? (fn [tag-group]
+                                                 (some var-tag-ids tag-group))
+                                               tag-groups))
+                               index))))
+           vars))))
 
 (deftest test-tag-var-indices-for-tag-ids
   (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
@@ -188,6 +379,30 @@
     (is (= #{0} (tag-var-indices-for-tag-ids vars associations #{1 2})))
     (is (= #{0 1 2} (tag-var-indices-for-tag-ids vars associations #{})))
     (is (= #{} (tag-var-indices-for-tag-ids vars associations #{3})))))
+
+(deftest test-tag-var-indices-for-tag-ids-with-parent-tags
+  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+        tags [{:id 0 :label "feature"}
+              {:id 1 :label "graph" :parent-tag-ids #{0}}
+              {:id 2 :label "layout" :parent-tag-ids #{1}}]
+        associations {["example.a" "x"] #{2}
+                      ["example.a" "y"] #{1}
+                      ["example.b" "z"] #{3}}]
+    (testing "a parent tag matches the vars tagged with its descendants"
+      (is (= #{0 1}
+             (tag-var-indices-for-tag-ids vars associations tags #{0})))
+      (is (= #{0 1}
+             (tag-var-indices-for-tag-ids vars associations tags #{1})))
+      (is (= #{0}
+             (tag-var-indices-for-tag-ids vars associations tags #{2}))))
+    (testing "every selected tag must match"
+      (is (= #{0 1}
+             (tag-var-indices-for-tag-ids vars associations tags #{0 1})))
+      (is (= #{}
+             (tag-var-indices-for-tag-ids vars associations tags #{0 3}))))
+    (testing "a tag without descendants matches only itself"
+      (is (= #{2}
+             (tag-var-indices-for-tag-ids vars associations tags #{3}))))))
 
 (defn- update-label
   [tags tag-id label]
@@ -391,6 +606,16 @@
     (toggle-association! state-atom 3)
     (is (= {} (:tag-associations @state-atom)))))
 
+(defn- toggle-parent-tag!
+  "Makes the parent tag a parent of the tag or removes the parent relation
+  when it already exists."
+  [state-atom parent-tag-id child-tag-id]
+  (swap-tag-state! state-atom
+                   (fn [state]
+                     (-> state
+                         (update :tags toggle-parent-tag parent-tag-id child-tag-id)
+                         (update :version inc)))))
+
 (defn- tag-list-chip-mouse-event-handler
   [state-atom tag]
   (fn [_node event]
@@ -480,6 +705,50 @@
                (:control? event)
                (:command event))))
 
+(defn- filter-chip-mouse-event-handler
+  [state-atom tag _node event]
+  (let [clicked? (and (= :mouse-clicked (:type event))
+                      (not= :going-down (:handling-phase event)))
+        parent-tag-id (:selected-tag-id @state-atom)]
+    (when clicked?
+      (cond
+        (and (:shift event) parent-tag-id)
+        (toggle-parent-tag! state-atom parent-tag-id (:id tag))
+
+        (command-click? event)
+        (toggle-tag-filter! state-atom (:id tag))
+
+        :else
+        (select-tag! state-atom (:id tag))))
+    (if clicked?
+      :stop
+      event)))
+
+(deftest test-shift-click-filter-chip-makes-the-tag-a-child-of-the-selected-tag
+  (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "parent"}
+                                                 {:id 1 :label "child"}]
+                                          :selected-tag-id 0
+                                          :selected-tag-ids #{0}
+                                          :version 0})
+        event {:type :mouse-clicked
+               :shift true
+               :handling-phase :on-target}]
+    (is (= :stop (filter-chip-mouse-event-handler state-atom
+                                                  {:id 1 :label "child"}
+                                                  nil
+                                                  event)))
+    (is (= [{:id 0 :label "parent"}
+            {:id 1 :label "child" :parent-tag-ids #{0}}]
+           (:tags @state-atom)))
+    (testing "a second shift click removes the parent relation"
+      (filter-chip-mouse-event-handler state-atom
+                                       {:id 1 :label "child"}
+                                       nil
+                                       event)
+      (is (= [{:id 0 :label "parent"}
+              {:id 1 :label "child"}]
+             (:tags @state-atom))))))
+
 (defn- graph-chip-mouse-event-handler
   [state-atom tag _node event]
   ;; The click is handled only when the chip is the target of the click, so
@@ -544,7 +813,7 @@
   (chip-node tag color selected?
              (text (:label tag) text-color font)
              (fn [node event]
-               (graph-chip-mouse-event-handler state-atom tag node event))))
+               (filter-chip-mouse-event-handler state-atom tag node event))))
 
 (defn- create-list-chip
   [state-atom tag color selected? font]
@@ -618,9 +887,31 @@
     (testing "does not start editing the label of the new tag"
       (is (nil? (:editing-tag-id @state-atom))))))
 
+(def ^:private tag-hierarchy-indent 16)
+
+(defn- tag-tree-node
+  "Returns the chip of the tag and the chips of its children indented under
+  it."
+  [chip-for-tag tree]
+  (layouts/vertically-2 {}
+                        (chip-for-tag (:tag tree))
+                        (when (seq (:children tree))
+                          (layouts/with-margins 0 0 0 tag-hierarchy-indent
+                            (apply layouts/vertically-2 {}
+                                   (map (partial tag-tree-node chip-for-tag)
+                                        (:children tree)))))))
+
+(defn- tag-hierarchy
+  "Returns the tags laid out as a forest of trees. The children of a tag are
+  indented under the tag and a tag that has many parents shows up under every
+  parent."
+  [trees chip-for-tag]
+  (map (partial tag-tree-node chip-for-tag) trees))
+
 (defn tag-list
-  "Returns a flow of the tag chips and the button that adds a tag. The chips
-  of the tags associated with the selected var are highlighted."
+  "Returns the chips of the tags and the button that adds a tag. The tags are
+  shown hierarchically. The chips of the tags associated with the selected
+  var are highlighted."
   [state-atom font]
   (let [{:keys [tags tag-associations selected-var]} @state-atom
         colors (tag-colors tags)
@@ -628,42 +919,63 @@
     (layouts/with-margins 0 0 8 0
       (apply layouts/flow
              (concat
-              (map (fn [tag]
-                     [create-list-chip state-atom tag
-                      (get colors (:id tag) fallback-color)
-                      (contains? associated-tag-ids (:id tag))
-                      font])
-                   tags)
+              (tag-hierarchy
+               (tag-forest tags)
+               (fn [tag]
+                 [create-list-chip state-atom tag
+                  (get colors (:id tag) fallback-color)
+                  (contains? associated-tag-ids (:id tag))
+                  font]))
               [[create-add-tag-button state-atom font]])))))
 
 (defn tag-filter-list
-  "Returns a flow of all tags for filtering the graph. A plain click selects
-  only the tag and a command click adds the tag to the selection."
+  "Returns the chips of all tags for filtering the graph. The tags are shown
+  hierarchically. A plain click selects only the tag, a command click adds
+  the tag to the selection and a shift click makes the tag a child of the
+  selected tag."
   [state-atom font]
   (let [{:keys [tags]} @state-atom
         colors (tag-colors tags)
         selected-ids (selected-tag-ids @state-atom)]
     (layouts/with-margins 0 0 8 0
       (apply layouts/flow
-             (map (fn [tag]
-                    [create-filter-chip state-atom tag
-                     (get colors (:id tag) fallback-color)
-                     (contains? selected-ids (:id tag))
-                     font])
-                  tags)))))
+             (tag-hierarchy
+              (tag-forest tags)
+              (fn [tag]
+                [create-filter-chip state-atom tag
+                 (get colors (:id tag) fallback-color)
+                 (contains? selected-ids (:id tag))
+                 font]))))))
 
 (deftest test-tag-filter-list-contains-a-chip-for-each-tag
   (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "first"}
                                                  {:id 1 :label "second"}]
                                           :selected-tag-ids #{1}})
-        view-calls (-> (tag-filter-list state-atom (visuals/default-font))
+        tree-nodes (-> (tag-filter-list state-atom (visuals/default-font))
                        :children
                        first
-                       :children)]
+                       :children)
+        view-calls (map (comp first :children) tree-nodes)]
     (is (= [create-filter-chip create-filter-chip]
            (map first view-calls)))
     (is (= [false true]
            (map #(nth % 4) view-calls)))))
+
+(deftest test-tag-filter-list-shows-tags-hierarchically
+  (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "feature"}
+                                                 {:id 1 :label "child" :parent-tag-ids #{0}}]
+                                          :selected-tag-ids #{}})
+        tree-nodes (-> (tag-filter-list state-atom (visuals/default-font))
+                       :children
+                       first
+                       :children)
+        root-node (first tree-nodes)
+        child-block (second (:children root-node))
+        child-node (-> child-block :children first :children first)]
+    (is (= 1 (count tree-nodes)))
+    (is (= create-filter-chip (first (first (:children root-node)))))
+    (is (= tag-hierarchy-indent (:left-margin child-block)))
+    (is (= create-filter-chip (first (first (:children child-node)))))))
 
 (deftest test-tag-list-contains-a-chip-for-each-tag-and-the-add-button
   (let [var ["example.namespace" "name"]
@@ -672,9 +984,14 @@
                                           :tag-associations {var #{1}}
                                           :selected-var var
                                           :editing-tag-id nil})
-        view-calls (-> (tag-list state-atom (visuals/default-font))
-                       :children
-                       first
-                       :children)]
+        flow-children (-> (tag-list state-atom (visuals/default-font))
+                          :children
+                          first
+                          :children)
+        view-calls (mapv (fn [flow-child]
+                           (if (vector? flow-child)
+                             flow-child
+                             (first (:children flow-child))))
+                         flow-children)]
     (is (= [create-list-chip create-list-chip create-add-tag-button]
            (map first view-calls)))))

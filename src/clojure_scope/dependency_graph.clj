@@ -1250,7 +1250,7 @@
                 vars edges tags tag-associations] :as state} @state-atom
         selected-tag-ids (tag/selected-tag-ids state)
         visible-nodes (if (seq selected-tag-ids)
-                        (tag/tag-var-indices-for-tag-ids vars tag-associations selected-tag-ids)
+                        (tag/tag-var-indices-for-tag-ids vars tag-associations tags selected-tag-ids)
                         (visible-node-indices node-count edges selected-index selection-depth))
         shown-edges (visible-edges edges visible-nodes)
         ^floats positions (current-position-array state)
