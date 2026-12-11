@@ -1,4 +1,4 @@
-# tags
+# parent tags
 - allow tags to have tags. Those are called "parent tags".
 - When listing tags, show them hierarchically. A tag can show up many
   times if it has many parent tags.
