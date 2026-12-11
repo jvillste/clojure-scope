@@ -508,36 +508,25 @@
 (def ^:private minimum-zoom 0.5)
 (def ^:private maximum-zoom 200.0)
 
-(def ^:private minimum-label-edge-length 300.0)
+(def ^:private label-zoom-threshold
+  "The zoom level, as a factor of the default 100 percent, above which the
+  node labels are shown."
+  1.0)
 
 (defn- labelled-node-indices
-  "Returns the node indices that are endpoints of at least one edge whose
-  screen length is greater than minimum-label-edge-length."
-  [edges ^floats positions scale]
-  (into #{}
-        (mapcat (fn [[from-index to-index]]
-                  (let [from-x (* (double (aget positions (int (* 2 from-index)))) scale)
-                        from-y (* (double (aget positions (int (inc (* 2 from-index))))) scale)
-                        to-x (* (double (aget positions (int (* 2 to-index)))) scale)
-                        to-y (* (double (aget positions (int (inc (* 2 to-index))))) scale)]
-                    (when (> (Math/hypot (- to-x from-x) (- to-y from-y))
-                             minimum-label-edge-length)
-                      [from-index to-index]))))
-        (or edges [])))
+  "Returns the node indices that show a label. The labels are shown when the
+  zoom is over 100 percent."
+  [node-count zoom]
+  (if (> (double zoom) (double label-zoom-threshold))
+    (set (range node-count))
+    #{}))
 
 (deftest test-labelled-node-indices
-  (let [short-length (/ minimum-label-edge-length 2.0)
-        long-length (* minimum-label-edge-length 2.0)
-        positions (float-array [0.0 0.0
-                                short-length 0.0
-                                (+ short-length long-length) 0.0])
-        zoomed-out-scale (/ short-length long-length)]
-    (is (= #{1 2}
-           (labelled-node-indices [[0 1] [1 2]] positions 1.0)))
-    (is (= #{}
-           (labelled-node-indices [[0 1] [1 2]] positions zoomed-out-scale)))
-    (is (= #{}
-           (labelled-node-indices [] positions 1.0)))))
+  (is (= #{0 1 2} (labelled-node-indices 3 2.0)))
+  (is (= #{0 1 2} (labelled-node-indices 3 1.01)))
+  (is (= #{} (labelled-node-indices 3 1.0)))
+  (is (= #{} (labelled-node-indices 3 0.5)))
+  (is (= #{} (labelled-node-indices 0 2.0))))
 
 (defn- current-viewport-size
   [fallback-width fallback-height]
@@ -1501,7 +1490,7 @@
 (defn- graph-content
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
-                canvas-width canvas-height selected-index selection-depth
+                canvas-width canvas-height selected-index
                 vars edges tags tag-associations] :as state} @state-atom
         visible-nodes (visible-node-indices-for-filters state)
         shown-edges (visible-edges edges visible-nodes)
@@ -1514,7 +1503,7 @@
         (graph-content-transform canvas-width canvas-height
                                  positions node-count scale)]
     (if (and settled? positions-array)
-      (let [label-node-indices (->> (labelled-node-indices edges positions label-scale)
+      (let [label-node-indices (->> (labelled-node-indices node-count scale)
                                     (filter visible-nodes)
                                     sort)
             tag-colors-by-id (tag/tag-colors tags)
