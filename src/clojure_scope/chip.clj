@@ -1,0 +1,84 @@
+(ns clojure-scope.chip
+  "A colored, rounded chip with a label. Chips are used for showing and
+  selecting tags and namespaces."
+  (:require
+   [clojure.test :refer [deftest is]]
+   [flow-gl.gui.visuals :as visuals]
+   [fungl.layouts :as layouts]))
+
+(def ^:private unselected-color-factor 0.35)
+
+(def ^:private border-color [1.0 1.0 1.0 1.0])
+(def ^:private border-line-width 2)
+(def ^:private margin 4)
+
+(def text-color
+  "The color of the text of a chip."
+  [1.0 1.0 1.0])
+
+(def corner-arc-radius
+  "The radius of the rounded corners of a chip."
+  8)
+
+(defn text
+  "Returns a chip text that does not wrap."
+  [string color font]
+  (visuals/static-text string
+                       color
+                       font
+                       Double/POSITIVE_INFINITY
+                       Double/POSITIVE_INFINITY))
+
+(defn background-color
+  "Returns the background color of a chip. The color of an unselected chip is
+  dimmed."
+  [color selected?]
+  (if selected?
+    color
+    (mapv (fn [color-value]
+            (* unselected-color-factor (double color-value)))
+          color)))
+
+(deftest test-background-color
+  (let [color [0.2 0.4 0.6]
+        selected-color (background-color color true)
+        unselected-color (background-color color false)]
+    (is (= color selected-color))
+    (is (every? (fn [[selected-value unselected-value]]
+                  (< unselected-value selected-value))
+                (map vector selected-color unselected-color)))))
+
+(defn node
+  "Returns a chip with the given local id, color and child. A selected chip is
+  drawn with a border."
+  [local-id color selected? child mouse-event-handler]
+  (assoc (layouts/box margin
+                      (visuals/rectangle-2 :fill-color (background-color color selected?)
+                                           :draw-color (when selected? border-color)
+                                           :line-width (if selected? border-line-width 0)
+                                           :corner-arc-radius corner-arc-radius)
+                      child)
+         :local-id local-id
+         :mouse-event-handler mouse-event-handler))
+
+(deftest test-node-draw-color-has-alpha
+  (let [draw-color (fn [selected?]
+                     (-> (node [:tag 0]
+                               [0.5 0.5 0.5]
+                               selected?
+                               (text "tag" text-color (visuals/default-font))
+                               (fn [_node _event]))
+                         :children
+                         first
+                         :draw-color))]
+    (is (= border-color (draw-color true)))
+    (is (nil? (draw-color false)))))
+
+(defn command-click?
+  "Returns true when the event has the command key down."
+  [event]
+  (boolean (or (:meta event)
+               (:control event)
+               (:meta? event)
+               (:control? event)
+               (:command event))))

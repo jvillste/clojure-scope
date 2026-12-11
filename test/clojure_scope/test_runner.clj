@@ -1,10 +1,12 @@
 (ns clojure-scope.test-runner
   (:require [clojure-scope.call-tree]
+            [clojure-scope.chip]
             [clojure-scope.core-test]
             [clojure-scope.line-region-test]
             [clojure-scope.move-test]
             [clojure-scope.crossing-minimization]
             [clojure-scope.dependency-graph]
+            [clojure-scope.namespace-filter]
             [clojure-scope.state]
             [clojure-scope.tag]
             [clojure-scope.text-editor]
@@ -15,12 +17,14 @@
 
 (defn -main [& _]
   (let [{:keys [fail error]} (test/run-tests 'clojure-scope.call-tree
+                                             'clojure-scope.chip
                                              'clojure-scope.core-test
                                              'clojure-scope.line-region-test
                                              'clojure-scope.move-test
                                              'clojure-scope.crossing-minimization
                                              'clojure-scope.core
                                              'clojure-scope.dependency-graph
+                                             'clojure-scope.namespace-filter
                                              'clojure-scope.state
                                              'clojure-scope.tag
                                              'clojure-scope.text-editor

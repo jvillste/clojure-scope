@@ -1,8 +1,3 @@
-# namespaces
-- list namespaces at the bottom of the screen like tags
-- allow selecting a namespace and then render only the nodes belonging
-  to that namespace
-
 # group layout
 - implement a group layout mode in which nodes are grouped and each
   group is laid out separatelly with the current spring layout, then

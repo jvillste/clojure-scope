@@ -3,6 +3,7 @@
   a label. The vars associated with a tag are stored in the :tag-associations
   map of the application state, from a var to the set of its tag ids."
   (:require
+   [clojure-scope.chip :as chip]
    [clojure-scope.state :as state]
    [clojure-scope.text-editor :as text-editor]
    [clojure.string :as string]
@@ -14,14 +15,8 @@
    [fungl.layouts :as layouts]))
 
 (def ^:private hue-golden-angle 137.508)
-(def ^:private unselected-color-factor 0.35)
 (def ^:private default-label "new tag")
 (def ^:private fallback-color [0.5 0.5 0.5])
-(def ^:private text-color [1.0 1.0 1.0])
-(def ^:private border-color [1.0 1.0 1.0 1.0])
-(def ^:private border-line-width 2)
-(def ^:private chip-margin 4)
-(def ^:private chip-corner-arc-radius 8)
 (def ^:private add-button-margin 8)
 (def ^:private add-button-color [0.45 0.45 0.55])
 
@@ -99,23 +94,6 @@
                   (and (= 3 (count color-values))
                        (every? number? color-values)))
                 (vals tag-colors)))))
-
-(defn- chip-background-color
-  [color selected?]
-  (if selected?
-    color
-    (mapv (fn [color-value]
-            (* unselected-color-factor (double color-value)))
-          color)))
-
-(deftest test-chip-background-color
-  (let [color [0.2 0.4 0.6]
-        selected-color (chip-background-color color true)
-        unselected-color (chip-background-color color false)]
-    (is (= color selected-color))
-    (is (every? (fn [[selected-value unselected-value]]
-                  (< unselected-value selected-value))
-                (map vector selected-color unselected-color)))))
 
 (defn toggle-association
   [tag-associations var tag-id]
@@ -666,45 +644,6 @@
     (is (= event (handler nil event)))
     (is (= {var #{3}} (:tag-associations @state-atom)))))
 
-(defn- text [string color font]
-  (visuals/static-text string
-                       color
-                       font
-                       Double/POSITIVE_INFINITY
-                       Double/POSITIVE_INFINITY))
-
-(defn- chip-node
-  [tag color selected? child mouse-event-handler]
-  (assoc (layouts/box chip-margin
-                      (visuals/rectangle-2 :fill-color (chip-background-color color selected?)
-                                           :draw-color (when selected? border-color)
-                                           :line-width (if selected? border-line-width 0)
-                                           :corner-arc-radius chip-corner-arc-radius)
-                      child)
-         :local-id [:tag (:id tag)]
-         :mouse-event-handler mouse-event-handler))
-
-(deftest test-chip-draw-color-has-alpha
-  (let [draw-color (fn [selected?]
-                     (-> (chip-node {:id 0 :label "tag"}
-                                    fallback-color
-                                    selected?
-                                    (text "tag" text-color (visuals/default-font))
-                                    (fn [_node _event]))
-                         :children
-                         first
-                         :draw-color))]
-    (is (= border-color (draw-color true)))
-    (is (nil? (draw-color false)))))
-
-(defn- command-click?
-  [event]
-  (boolean (or (:meta event)
-               (:control event)
-               (:meta? event)
-               (:control? event)
-               (:command event))))
-
 (defn- filter-chip-mouse-event-handler
   [state-atom tag _node event]
   (let [clicked? (and (= :mouse-clicked (:type event))
@@ -715,7 +654,7 @@
         (and (:shift event) parent-tag-id)
         (toggle-parent-tag! state-atom parent-tag-id (:id tag))
 
-        (command-click? event)
+        (chip/command-click? event)
         (toggle-tag-filter! state-atom (:id tag))
 
         :else
@@ -756,7 +695,7 @@
   (let [clicked? (and (= :mouse-clicked (:type event))
                       (not= :going-down (:handling-phase event)))]
     (when clicked?
-      (if (command-click? event)
+      (if (chip/command-click? event)
         (toggle-tag-filter! state-atom (:id tag))
         (select-tag! state-atom (:id tag))))
     (if clicked?
@@ -803,22 +742,28 @@
 (defn create-graph-chip
   "Creates the chip that shows a tag under a var label in the graph."
   [state-atom tag color font]
-  (chip-node tag color true
-             (text (:label tag) text-color font)
+  (chip/node [:tag (:id tag)]
+             color
+             true
+             (chip/text (:label tag) chip/text-color font)
              (fn [node event]
                (graph-chip-mouse-event-handler state-atom tag node event))))
 
 (defn- create-filter-chip
   [state-atom tag color selected? font]
-  (chip-node tag color selected?
-             (text (:label tag) text-color font)
+  (chip/node [:tag (:id tag)]
+             color
+             selected?
+             (chip/text (:label tag) chip/text-color font)
              (fn [node event]
                (filter-chip-mouse-event-handler state-atom tag node event))))
 
 (defn- create-list-chip
   [state-atom tag color selected? font]
   (let [editing? (= (:id tag) (:editing-tag-id @state-atom))]
-    (chip-node tag color selected?
+    (chip/node [:tag (:id tag)]
+               color
+               selected?
                [text-editor/text-editor
                 (:label tag)
                 (fn [label]
@@ -862,8 +807,8 @@
   [state-atom font]
   (assoc (layouts/box add-button-margin
                       (visuals/rectangle-2 :fill-color add-button-color
-                                           :corner-arc-radius chip-corner-arc-radius)
-                      (text "+" text-color font))
+                                           :corner-arc-radius chip/corner-arc-radius)
+                      (chip/text "+" chip/text-color font))
          :local-id :add-tag
          :mouse-event-handler (fn [_node event]
                                 (if (= :mouse-clicked (:type event))

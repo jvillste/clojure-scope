@@ -4,9 +4,11 @@
    [clojure-scope.call-tree :as call-tree]
    [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
+   [clojure-scope.namespace-filter :as namespace-filter]
    [clojure-scope.state :as state]
    [clojure-scope.tag :as tag]
    [clojure-scope.ui :as ui]
+   [clojure.set :as set]
    [clojure.string :as string]
    [clojure.test :refer [deftest is testing]]
    [flow-gl.graphics.font :as font]
@@ -760,6 +762,71 @@
     (is (= #{0 1 2} (visible-node-indices 4 edges 1 1)))
     (is (= #{1} (visible-node-indices 4 edges 1 0)))))
 
+(defn- visible-node-indices-for-filters
+  "Returns the node indices that match the selected tags and namespaces. When
+  no filter is selected, returns the nodes around the selected node."
+  [state]
+  (let [selected-tag-ids (tag/selected-tag-ids state)
+        selected-namespaces (namespace-filter/selected-namespaces state)
+        tag-filtered-indices (when (seq selected-tag-ids)
+                               (tag/tag-var-indices-for-tag-ids (:vars state)
+                                                                (:tag-associations state)
+                                                                (:tags state)
+                                                                selected-tag-ids))
+        namespace-filtered-indices (when (seq selected-namespaces)
+                                     (namespace-filter/var-indices-for-namespaces
+                                      (:vars state)
+                                      selected-namespaces))]
+    (cond
+      (and tag-filtered-indices namespace-filtered-indices)
+      (set/intersection tag-filtered-indices namespace-filtered-indices)
+
+      tag-filtered-indices
+      tag-filtered-indices
+
+      namespace-filtered-indices
+      namespace-filtered-indices
+
+      :else
+      (visible-node-indices (:node-count state)
+                            (:edges state)
+                            (:selected-index state)
+                            (:selection-depth state)))))
+
+(deftest test-visible-node-indices-for-filters
+  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+        base {:node-count 3
+              :edges []
+              :vars vars
+              :tags [{:id 1 :label "one"}]
+              :tag-associations {["example.a" "x"] #{1}
+                                 ["example.b" "z"] #{1}}
+              :selected-index nil
+              :selection-depth 0}]
+    (testing "without filters every node is visible"
+      (is (= #{0 1 2} (visible-node-indices-for-filters base))))
+    (testing "a tag filter"
+      (is (= #{0 2}
+             (visible-node-indices-for-filters
+              (assoc base :selected-tag-ids #{1})))))
+    (testing "a namespace filter"
+      (is (= #{0 1}
+             (visible-node-indices-for-filters
+              (assoc base :selected-namespaces #{"example.a"})))))
+    (testing "the filters combine"
+      (is (= #{0}
+             (visible-node-indices-for-filters
+              (assoc base
+                     :selected-tag-ids #{1}
+                     :selected-namespaces #{"example.a"})))))
+    (testing "a filter overrides the selection context"
+      (is (= #{0 1}
+             (visible-node-indices-for-filters
+              (assoc base
+                     :selected-index 1
+                     :selection-depth 0
+                     :selected-namespaces #{"example.a"})))))))
+
 (defn- visible-edges
   [edges visible-node-indices]
   (filterv (fn [[from-index to-index]]
@@ -787,6 +854,8 @@
                         :selected-var var
                         :selected-tag-id nil
                         :selected-tag-ids #{}
+                        :selected-namespace nil
+                        :selected-namespaces #{}
                         :selection-depth 1))
                (update :version inc))))
   (reset-source-scroll! @state-atom))
@@ -797,12 +866,15 @@
          (fn [state]
            (if (or (:selected-index state)
                    (:selected-var state)
-                   (seq (tag/selected-tag-ids state)))
+                   (seq (tag/selected-tag-ids state))
+                   (seq (namespace-filter/selected-namespaces state)))
              (-> state
                  (assoc :selected-index nil
                         :selected-var nil
                         :selected-tag-id nil
                         :selected-tag-ids #{}
+                        :selected-namespace nil
+                        :selected-namespaces #{}
                         :selection-depth 0)
                  (update :version inc))
              state)))
@@ -1248,10 +1320,7 @@
   (let [{:keys [settled? positions-array node-count version scale
                 canvas-width canvas-height selected-index selection-depth
                 vars edges tags tag-associations] :as state} @state-atom
-        selected-tag-ids (tag/selected-tag-ids state)
-        visible-nodes (if (seq selected-tag-ids)
-                        (tag/tag-var-indices-for-tag-ids vars tag-associations tags selected-tag-ids)
-                        (visible-node-indices node-count edges selected-index selection-depth))
+        visible-nodes (visible-node-indices-for-filters state)
         shown-edges (visible-edges edges visible-nodes)
         ^floats positions (current-position-array state)
         {content-width :width
@@ -1508,16 +1577,22 @@
                                                   (:width child)
                                                   (:height child))])))})
 
-(defn- tag-filter-panel
+(defn- filter-panel
   [state-atom]
-  (let [canvas-height (:canvas-height @state-atom)
+  (let [state @state-atom
+        canvas-height (:canvas-height state)
         panel-height (max minimum-tag-filter-panel-height
                           (quot canvas-height 3))]
     (bottom-panel (- canvas-height panel-height)
                   panel-height
                   (bottom-aligned
                    (layouts/with-margin 10
-                     (tag/tag-filter-list state-atom small-spring-graph-font))))))
+                     (layouts/vertically-2 {}
+                                           (tag/tag-filter-list state-atom small-spring-graph-font)
+                                           (namespace-filter/namespace-filter-list
+                                            state-atom
+                                            (:namespace-colors state)
+                                            small-spring-graph-font)))))))
 
 (defn- spring-scene
   [state-atom]
@@ -1539,8 +1614,9 @@
                            (bottom-panel (quot (:canvas-height state) 2)
                                          (source-view state-atom))
 
-                           (seq (:tags state))
-                           (tag-filter-panel state-atom)))))
+                           (or (seq (:tags state))
+                               (seq (:vars state)))
+                           (filter-panel state-atom)))))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
   (let [state-atom (dependable-atom/atom
@@ -1559,6 +1635,9 @@
                      :selected-tag-ids #{}
                      :tags []
                      :tag-associations {}
+                     :namespace-colors {}
+                     :selected-namespace nil
+                     :selected-namespaces #{}
                      :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                      :scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                      :version 0})]
@@ -1568,6 +1647,15 @@
         (is (= :spring-view (:type (first (:children scene)))))))
     (testing "without a selected var the tags are shown at the bottom"
       (swap! state-atom assoc :tags [{:id 0 :label "first"}])
+      (let [scene (spring-scene state-atom)]
+        (is (= 2 (count (:children scene))))
+        (is (= :spring-view (:type (first (:children scene)))))
+        (is (= ::bottom-panel (:type (second (:children scene)))))))
+    (testing "without a selected var the namespaces are shown at the bottom"
+      (swap! state-atom assoc
+             :tags []
+             :vars [["example.a" "x"]]
+             :namespace-colors {"example.a" [1.0 0.0 0.0]})
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
@@ -1609,6 +1697,8 @@
                             :selected-index nil
                             :selected-var nil
                             :selection-depth 0
+                            :selected-namespace nil
+                            :selected-namespaces #{}
                             :scroll-state-atom (dependable-atom/atom
                                                 (centered-scroll initial-viewport-width initial-canvas-height
                                                                  (:width initial-content) (:height initial-content)))
