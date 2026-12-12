@@ -886,7 +886,8 @@
     (is (= #{1} (visible-node-indices 4 edges 1 0)))))
 
 (defn- visible-node-indices-for-filters
-  "Returns the node indices that match the selected tags and namespaces. When
+  "Returns the node indices that match the selected tags and namespaces. A
+  node is visible when it matches any of the selected tags or namespaces. When
   no filter is selected, returns the nodes around the selected node."
   [state]
   (let [selected-tag-ids (tag/selected-tag-ids state)
@@ -902,7 +903,7 @@
                                       selected-namespaces))]
     (cond
       (and tag-filtered-indices namespace-filtered-indices)
-      (set/intersection tag-filtered-indices namespace-filtered-indices)
+      (set/union tag-filtered-indices namespace-filtered-indices)
 
       tag-filtered-indices
       tag-filtered-indices
@@ -936,8 +937,8 @@
       (is (= #{0 1}
              (visible-node-indices-for-filters
               (assoc base :selected-namespaces #{"example.a"})))))
-    (testing "the filters combine"
-      (is (= #{0}
+    (testing "the nodes of the selected tags and namespaces are all visible"
+      (is (= #{0 1 2}
              (visible-node-indices-for-filters
               (assoc base
                      :selected-tag-ids #{1}
@@ -948,6 +949,28 @@
               (assoc base
                      :selected-index 1
                      :selection-depth 0
+                     :selected-namespaces #{"example.a"})))))))
+
+(deftest test-visible-node-indices-for-filters-shows-all-selected-groups
+  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+        base {:node-count 3
+              :edges []
+              :vars vars
+              :tags [{:id 1 :label "first"}
+                     {:id 2 :label "second"}]
+              :tag-associations {["example.a" "x"] #{1}
+                                 ["example.b" "z"] #{2}}
+              :selected-index nil
+              :selection-depth 0}]
+    (testing "several selected tags show the nodes of all of them"
+      (is (= #{0 2}
+             (visible-node-indices-for-filters
+              (assoc base :selected-tag-ids #{1 2})))))
+    (testing "selected tags and namespaces all stay visible"
+      (is (= #{0 1 2}
+             (visible-node-indices-for-filters
+              (assoc base
+                     :selected-tag-ids #{1 2}
                      :selected-namespaces #{"example.a"})))))))
 
 (defn- visible-edges
@@ -1008,31 +1031,29 @@
 (defn- current-group-layout-signature
   "Returns the selected groups that determine the layout. The signature changes
   when the selected namespaces or tags change, so that the layout is then
-  generated from scratch for the selected groups. Without a group selection the
-  signature is [:monolithic]."
+  generated for the selected groups. Without a group selection the signature
+  is [:monolithic]."
   [state]
   (let [selected-namespaces (vec (sort (namespace-filter/selected-namespaces state)))
         selected-tag-ids (vec (sort (tag/selected-tag-ids state)))]
-    (cond
-      (seq selected-namespaces)
-      [:namespace selected-namespaces]
-
-      (seq selected-tag-ids)
-      [:tag selected-tag-ids]
-
-      :else
+    (if (or (seq selected-namespaces)
+            (seq selected-tag-ids))
+      [:groups selected-namespaces selected-tag-ids]
       [:monolithic])))
 
 (deftest test-current-group-layout-signature
-  (is (= [:namespace ["example.a"]]
+  (is (= [:groups ["example.a"] []]
          (current-group-layout-signature {:selected-namespaces #{"example.a"}})))
-  (is (= [:namespace ["example.a" "example.b"]]
+  (is (= [:groups ["example.a" "example.b"] []]
          (current-group-layout-signature
           {:selected-namespaces #{"example.b" "example.a"}})))
-  (is (= [:tag [3]]
+  (is (= [:groups [] [3]]
          (current-group-layout-signature {:selected-tag-id 3})))
-  (is (= [:tag [1 2]]
+  (is (= [:groups [] [1 2]]
          (current-group-layout-signature {:selected-tag-ids #{2 1}})))
+  (is (= [:groups ["example.a"] [1]]
+         (current-group-layout-signature {:selected-namespaces #{"example.a"}
+                                          :selected-tag-ids #{1}})))
   (is (= [:monolithic] (current-group-layout-signature {})))
   (is (= [:monolithic]
          (current-group-layout-signature
@@ -1120,8 +1141,10 @@
         base {:vars vars
               :node-count 3
               :edges []
-              :tags [{:id 1 :label "one"}]
-              :tag-associations {["example.a" "x"] #{1}}}]
+              :tags [{:id 1 :label "one"}
+                     {:id 2 :label "two"}]
+              :tag-associations {["example.a" "x"] #{1}
+                                 ["example.b" "y"] #{2}}}]
     (testing "every node belongs to the layout without a group selection"
       (is (= [0 1 2] (layout-node-indices base))))
     (testing "only the nodes of the selected namespaces are laid out"
@@ -1131,7 +1154,17 @@
     (testing "only the nodes of the selected tags are laid out"
       (is (= [0]
              (layout-node-indices
-              (assoc base :selected-tag-ids #{1})))))))
+              (assoc base :selected-tag-ids #{1})))))
+    (testing "the nodes of all the selected tags are laid out"
+      (is (= [0 1]
+             (layout-node-indices
+              (assoc base :selected-tag-ids #{1 2})))))
+    (testing "the nodes of the selected tags and namespaces are laid out"
+      (is (= [0 1 2]
+             (layout-node-indices
+              (assoc base
+                     :selected-tag-ids #{1 2}
+                     :selected-namespaces #{"example.a"})))))))
 
 (defn- local-edges
   "Returns the edges between the given node indices, with the indices mapped to
@@ -1259,12 +1292,12 @@
                      :simulation-token (Object.)
                      :group-layout? true
                      :version 0})]
-    (apply-group-layout! state-atom [:namespace ["example.a"]])
+    (apply-group-layout! state-atom [:groups ["example.a"] []])
     (let [state @state-atom]
       (is (= 6 (count (:positions-array state))))
       (is (true? (:settled? state)))
       (is (false? (:simulation-running? state)))
-      (is (= [:namespace ["example.a"]] (:group-layout-signature state))))))
+      (is (= [:groups ["example.a"] []] (:group-layout-signature state))))))
 
 (deftest test-apply-group-layout-lays-out-only-the-selected-groups
   (let [state-atom (dependable-atom/atom
@@ -1281,7 +1314,7 @@
                      :simulation-token (Object.)
                      :group-layout? true
                      :version 0})]
-    (apply-group-layout! state-atom [:namespace ["example.a"]])
+    (apply-group-layout! state-atom [:groups ["example.a"] []])
     (let [positions (:positions-array @state-atom)
           node-position (fn [node-index]
                           [(aget positions (int (* 2 node-index)))

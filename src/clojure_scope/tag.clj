@@ -328,9 +328,10 @@
   (is (= #{} (selected-tag-ids {}))))
 
 (defn tag-var-indices-for-tag-ids
-  "Returns the indices of the vars that are associated with every given tag.
-  A var matches a tag when it is associated with the tag or with any tag
-  that is tagged with the tag transitively."
+  "Returns the indices of the vars that are associated with any of the given
+  tags. A var matches a tag when it is associated with the tag or with any tag
+  that is tagged with the tag transitively. With no tag ids, returns every
+  var."
   ([vars tag-associations tag-ids]
    (tag-var-indices-for-tag-ids vars tag-associations [] tag-ids))
   ([vars tag-associations tags tag-ids]
@@ -341,9 +342,9 @@
            (keep-indexed (fn [index var]
                            (let [var-tag-ids (get tag-associations var #{})]
                              (when (or (empty? tag-groups)
-                                       (every? (fn [tag-group]
-                                                 (some var-tag-ids tag-group))
-                                               tag-groups))
+                                       (some (fn [tag-group]
+                                               (some var-tag-ids tag-group))
+                                             tag-groups))
                                index))))
            vars))))
 
@@ -354,7 +355,8 @@
                       ["example.b" "z"] #{2}}]
     (is (= #{0 1} (tag-var-indices-for-tag-ids vars associations #{1})))
     (is (= #{0 2} (tag-var-indices-for-tag-ids vars associations #{2})))
-    (is (= #{0} (tag-var-indices-for-tag-ids vars associations #{1 2})))
+    (testing "a var that is associated with any of the tags is included"
+      (is (= #{0 1 2} (tag-var-indices-for-tag-ids vars associations #{1 2}))))
     (is (= #{0 1 2} (tag-var-indices-for-tag-ids vars associations #{})))
     (is (= #{} (tag-var-indices-for-tag-ids vars associations #{3})))))
 
@@ -373,10 +375,10 @@
              (tag-var-indices-for-tag-ids vars associations tags #{1})))
       (is (= #{0}
              (tag-var-indices-for-tag-ids vars associations tags #{2}))))
-    (testing "every selected tag must match"
+    (testing "a var that matches any selected tag is included"
       (is (= #{0 1}
              (tag-var-indices-for-tag-ids vars associations tags #{0 1})))
-      (is (= #{}
+      (is (= #{0 1 2}
              (tag-var-indices-for-tag-ids vars associations tags #{0 3}))))
     (testing "a tag without descendants matches only itself"
       (is (= #{2}
