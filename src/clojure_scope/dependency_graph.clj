@@ -1045,34 +1045,201 @@
   (when-let [scroll-state-atom (:source-scroll-state-atom state)]
     (reset! scroll-state-atom {:x 0 :y 0})))
 
+(defn- var-index
+  "Returns the index of the var in the state or nil when the var is not in the
+  graph."
+  [state var]
+  (first (keep-indexed (fn [index state-var]
+                         (when (= var state-var)
+                           index))
+                       (:vars state))))
+
+(deftest test-var-index
+  (is (= 1 (var-index {:vars [:a :b :c]} :b)))
+  (is (nil? (var-index {:vars [:a :b :c]} :d)))
+  (is (nil? (var-index {} :a))))
+
+(defn- with-cart
+  "Returns the state with the given cart and active var. The selected var tab
+  is activated when there is an active var."
+  [state cart active-var]
+  (-> state
+      (assoc :cart (vec cart)
+             :selected-var active-var
+             :selected-index (when active-var
+                               (var-index state active-var)))
+      (cond-> (some? active-var)
+        (assoc :active-tab :selected-var))
+      (update :version inc)))
+
 (defn- select-var!
-  "Selects the var and shows its tags and source code in the selected var tab."
-  [state-atom node-index var]
+  "Selects only the var and shows its tags and source code in the selected var
+  tab."
+  [state-atom var]
   (swap! state-atom
          (fn [state]
-           (-> state
-               (assoc :selected-index node-index
-                      :selected-var var
-                      :active-tab :selected-var)
-               (update :version inc))))
+           (with-cart state [var] var)))
   (reset-source-scroll! @state-atom))
 
+(deftest test-select-var
+  (let [state-atom (dependable-atom/atom {:vars [:a :b]
+                                          :version 0})]
+    (select-var! state-atom :b)
+    (is (= {:cart [:b]
+            :selected-var :b
+            :selected-index 1
+            :active-tab :selected-var}
+           (select-keys @state-atom [:cart
+                                     :selected-var
+                                     :selected-index
+                                     :active-tab])))))
+
+(defn- toggle-cart-var!
+  "Adds the var to the cart or removes it when it is in the cart. The added
+  var becomes the active var. When the active var is removed, the last var of
+  the cart becomes active."
+  [state-atom var]
+  (swap! state-atom
+         (fn [state]
+           (let [cart (:cart state [])
+                 in-cart? (boolean (some #{var} cart))
+                 cart (if in-cart?
+                        (vec (remove #{var} cart))
+                        (conj cart var))
+                 active-var (cond
+                              (not in-cart?) var
+                              (= var (:selected-var state)) (last cart)
+                              :else (:selected-var state))]
+             (with-cart state cart active-var))))
+  (reset-source-scroll! @state-atom))
+
+(deftest test-toggle-cart-var
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
+                                          :version 0})]
+    (select-var! state-atom :a)
+    (toggle-cart-var! state-atom :b)
+    (is (= {:cart [:a :b] :selected-var :b :selected-index 1}
+           (select-keys @state-atom [:cart :selected-var :selected-index])))
+    (testing "removing the active var activates the last var of the cart"
+      (toggle-cart-var! state-atom :b)
+      (is (= {:cart [:a] :selected-var :a :selected-index 0}
+             (select-keys @state-atom [:cart :selected-var :selected-index]))))
+    (testing "removing the last var empties the cart"
+      (toggle-cart-var! state-atom :a)
+      (is (= {:cart [] :selected-var nil :selected-index nil}
+             (select-keys @state-atom [:cart :selected-var :selected-index]))))))
+
+(defn- set-cart-vars!
+  "Replaces the cart with the given vars. The last var becomes the active var."
+  [state-atom vars]
+  (let [cart (vec (distinct vars))]
+    (swap! state-atom
+           (fn [state]
+             (with-cart state cart (last cart))))
+    (reset-source-scroll! @state-atom)))
+
+(deftest test-set-cart-vars
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
+                                          :version 0})]
+    (set-cart-vars! state-atom [:c :a :c])
+    (is (= {:cart [:c :a] :selected-var :a :selected-index 0}
+           (select-keys @state-atom [:cart :selected-var :selected-index])))
+    (set-cart-vars! state-atom [])
+    (is (= {:cart [] :selected-var nil :selected-index nil}
+           (select-keys @state-atom [:cart :selected-var :selected-index])))))
+
+(defn- toggle-cart-vars!
+  "Adds the vars that are not in the cart and removes the ones that are. The
+  last added var becomes the active var."
+  [state-atom vars]
+  (swap! state-atom
+         (fn [state]
+           (let [boxed (vec (distinct vars))
+                 boxed-set (set boxed)
+                 cart (:cart state [])
+                 remaining (vec (remove boxed-set cart))
+                 added (vec (remove (set cart) boxed))
+                 cart (into remaining added)
+                 active-var (cond
+                              (seq added) (last added)
+                              (some #{(:selected-var state)} cart) (:selected-var state)
+                              :else (last cart))]
+             (with-cart state cart active-var))))
+  (reset-source-scroll! @state-atom))
+
+(deftest test-toggle-cart-vars
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c :d]
+                                          :version 0})]
+    (select-var! state-atom :a)
+    (toggle-cart-vars! state-atom [:b :c])
+    (is (= {:cart [:a :b :c] :selected-var :c}
+           (select-keys @state-atom [:cart :selected-var])))
+    (testing "toggling removes the vars that are in the cart"
+      (toggle-cart-vars! state-atom [:b :d])
+      (is (= {:cart [:a :c :d] :selected-var :d}
+             (select-keys @state-atom [:cart :selected-var]))))))
+
+(defn- activate-cart-var!
+  "Makes the var the active var of the cart."
+  [state-atom var]
+  (when (some #{var} (:cart @state-atom))
+    (swap! state-atom
+           (fn [state]
+             (-> state
+                 (assoc :selected-var var
+                        :selected-index (var-index state var)
+                        :active-tab :selected-var)
+                 (update :version inc))))
+    (reset-source-scroll! @state-atom)))
+
+(deftest test-activate-cart-var
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
+                                          :cart [:a :b]
+                                          :selected-var :b
+                                          :selected-index 1
+                                          :version 0})]
+    (activate-cart-var! state-atom :a)
+    (is (= {:selected-var :a :selected-index 0}
+           (select-keys @state-atom [:selected-var :selected-index])))
+    (testing "a var that is not in the cart can not be activated"
+      (activate-cart-var! state-atom :c)
+      (is (= :a (:selected-var @state-atom))))))
+
 (defn- clear-var-selection!
-  "Clears the selected var. The chip selections are not affected."
+  "Clears the cart and the selected var. The chip selections are not affected."
   [state-atom]
   (swap! state-atom
          (fn [state]
            (if (or (:selected-index state)
-                   (:selected-var state))
+                   (:selected-var state)
+                   (seq (:cart state)))
              (-> state
-                 (assoc :selected-index nil
+                 (assoc :cart []
+                        :selected-index nil
                         :selected-var nil
+                        :drag-start nil
+                        :drag-current nil
+                        :dragging? false
                         :active-tab (if (= :selected-var (:active-tab state))
                                       :group-layout
                                       (:active-tab state)))
                  (update :version inc))
              state)))
   (reset-source-scroll! @state-atom))
+
+(deftest test-clear-var-selection
+  (let [state-atom (dependable-atom/atom {:vars [:a :b]
+                                          :cart [:a :b]
+                                          :selected-var :b
+                                          :selected-index 1
+                                          :active-tab :selected-var
+                                          :version 0})]
+    (clear-var-selection! state-atom)
+    (is (= {:cart [] :selected-var nil :selected-index nil :active-tab :group-layout}
+           (select-keys @state-atom [:cart
+                                     :selected-var
+                                     :selected-index
+                                     :active-tab])))))
 
 (defn- current-group-layout-signature
   "Returns the groups selected on the group layout tab. The signature changes
@@ -1385,24 +1552,139 @@
                   node-index)))
             visible-node-indices))))
 
+(defn- drag-rectangle
+  "Returns the rectangle spanned by two points."
+  [[start-x start-y] [end-x end-y]]
+  {:x (min start-x end-x)
+   :y (min start-y end-y)
+   :width (Math/abs (- (double end-x) (double start-x)))
+   :height (Math/abs (- (double end-y) (double start-y)))})
+
+(deftest test-drag-rectangle
+  (is (= {:x 10 :y 20 :width 30.0 :height 40.0}
+         (drag-rectangle [40 60] [10 20]))))
+
+(defn- node-indices-in-rectangle
+  "Returns the indices of the visible nodes that are inside the rectangle."
+  [state visible-node-indices rectangle]
+  (let [positions (current-position-array state)
+        {:keys [scale translate-x translate-y]}
+        (graph-content-transform (:canvas-width state) (:canvas-height state)
+                                 positions (:node-count state) (:scale state))]
+    (filterv (fn [node-index]
+               (let [x (+ (double translate-x)
+                          (* (double (aget positions (int (* 2 node-index)))) scale))
+                     y (- (double translate-y)
+                          (* (double (aget positions (int (inc (* 2 node-index))))) scale))]
+                 (and (<= (:x rectangle) x (+ (:x rectangle) (:width rectangle)))
+                      (<= (:y rectangle) y (+ (:y rectangle) (:height rectangle))))))
+             visible-node-indices)))
+
+(deftest test-node-indices-in-rectangle
+  (let [state {:canvas-width 1000
+               :canvas-height 1000
+               :node-count 2
+               :scale 1.0
+               :positions-array (float-array [0.0 0.0 10.0 0.0])}
+        positions (current-position-array state)
+        {:keys [translate-x translate-y scale]}
+        (graph-content-transform 1000 1000 positions 2 1.0)
+        content-position (fn [x y]
+                           [(+ (double translate-x) (* (double x) scale))
+                            (- (double translate-y) (* (double y) scale))])
+        [first-x first-y] (content-position 0.0 0.0)
+        [second-x second-y] (content-position 10.0 0.0)]
+    (is (= [0 1]
+           (node-indices-in-rectangle
+            state
+            [0 1]
+            (drag-rectangle [(dec first-x) (inc second-y)]
+                            [(inc second-x) (dec first-y)]))))
+    (testing "a rectangle around only one node selects only it"
+      (is (= [0]
+             (node-indices-in-rectangle
+              state
+              [0 1]
+              (drag-rectangle [(dec first-x) (inc first-y)]
+                              [(inc first-x) (dec first-y)])))))))
+
 (defn- graph-mouse-event-handler
   [state-atom visible-node-indices _node event]
-  (when (and (= :mouse-clicked (:type event))
-             (not= :going-down (:handling-phase event)))
-    (let [state @state-atom
-          node-index (node-index-at-event state visible-node-indices event)]
-      (if (some? node-index)
-        (select-var! state-atom node-index (nth (:vars state) node-index))
-        (clear-var-selection! state-atom))))
-  (if (and (= :mouse-clicked (:type event))
-           (not= :going-down (:handling-phase event)))
-    :stop
-    event))
+  (let [clicked? (and (= :mouse-clicked (:type event))
+                      (not= :going-down (:handling-phase event)))
+        local-point (when (and (number? (:local-x event))
+                               (number? (:local-y event)))
+                      [(:local-x event) (:local-y event)])
+        state @state-atom]
+    (cond
+      (and (= :mouse-pressed (:type event)) local-point)
+      (do
+        (swap! state-atom assoc
+               :drag-start local-point
+               :drag-current local-point
+               :dragging? false)
+        event)
+
+      (and (= :mouse-moved (:type event))
+           local-point
+           (:drag-start state))
+      (let [start (:drag-start state)
+            dragging? (or (:dragging? state)
+                          (> (Math/hypot (- (double (first start))
+                                            (double (first local-point)))
+                                         (- (double (second start))
+                                            (double (second local-point))))
+                             5.0))]
+        (swap! state-atom assoc
+               :drag-current local-point
+               :dragging? dragging?)
+        (when dragging?
+          (swap! state-atom update :version inc))
+        (if dragging? :stop event))
+
+      (and (= :mouse-released (:type event)) local-point)
+      (let [{:keys [drag-start dragging?]} state]
+        (swap! state-atom assoc
+               :drag-start nil
+               :drag-current nil
+               :dragging? false)
+        (if (and dragging? drag-start)
+          (let [rectangle (drag-rectangle drag-start local-point)
+                vars (mapv (fn [node-index]
+                             (nth (:vars state) node-index))
+                           (node-indices-in-rectangle state
+                                                      visible-node-indices
+                                                      rectangle))]
+            (if (chip/command-click? event)
+              (toggle-cart-vars! state-atom vars)
+              (set-cart-vars! state-atom vars))
+            :stop)
+          (do
+            (swap! state-atom update :version inc)
+            event)))
+
+      clicked?
+      (do
+        (let [node-index (node-index-at-event state visible-node-indices event)]
+          (cond
+            (nil? node-index)
+            (clear-var-selection! state-atom)
+
+            (chip/command-click? event)
+            (toggle-cart-var! state-atom (nth (:vars state) node-index))
+
+            :else
+            (select-var! state-atom (nth (:vars state) node-index))))
+        :stop)
+
+      :else
+      event)))
 
 (defn- draw-graph!
   [state-atom ^floats positions visible-node-indices visible-edges
    graphics width height _version zoom]
-  (let [{:keys [node-count selected-index canvas-width canvas-height]} @state-atom]
+  (let [{:keys [node-count selected-index canvas-width canvas-height
+                dragging? drag-start drag-current]} @state-atom]
     (when (pos? (long node-count))
       (let [{:keys [scale translate-x translate-y]}
             (graph-content-transform canvas-width canvas-height
@@ -1442,7 +1724,16 @@
                       y (screen-y (aget positions (int (inc (* 2 selected-index)))))]
                   (.setColor graphics selected-node-color)
                   (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
-                  (.fill graphics node-shape))))
+                  (.fill graphics node-shape)))
+              (when (and dragging? drag-start drag-current)
+                (let [[start-x start-y] drag-start
+                      [current-x current-y] drag-current]
+                  (.setColor graphics (Color. 120 170 255 60))
+                  (.fillRect graphics
+                             (long (Math/min (double start-x) (double current-x)))
+                             (long (Math/min (double start-y) (double current-y)))
+                             (long (Math/abs (- (double current-x) (double start-x))))
+                             (long (Math/abs (- (double current-y) (double start-y))))))))
             (finally
               (.setClip graphics old-clip))))))))
 
@@ -1552,29 +1843,17 @@
                            simulation-total-iterations simulation-chunk-size
                            (max 0.01 (* 0.001 node-distance)))))))
 
-(defn- var-index
-  "Returns the index of the var in the state or nil when the var is not in the
-  graph."
-  [state var]
-  (first (keep-indexed (fn [index state-var]
-                         (when (= var state-var)
-                           index))
-                       (:vars state))))
-
-(deftest test-var-index
-  (is (= 1 (var-index {:vars [:a :b :c]} :b)))
-  (is (nil? (var-index {:vars [:a :b :c]} :d)))
-  (is (nil? (var-index {} :a))))
-
 (defn- label-mouse-event-handler
   [state-atom var _node event]
   ;; The click is handled only when the label is the target of the click, so
   ;; that a panel drawn on top of the graph gets the click instead.
   (let [clicked? (and (= :mouse-clicked (:type event))
                       (not= :going-down (:handling-phase event)))]
-    (when clicked?
-      (when-let [node-index (var-index @state-atom var)]
-        (select-var! state-atom node-index var)))
+    (when (and clicked?
+               (some? (var-index @state-atom var)))
+      (if (chip/command-click? event)
+        (toggle-cart-var! state-atom var)
+        (select-var! state-atom var)))
     (if clicked?
       :stop
       event)))
@@ -1587,17 +1866,26 @@
     (is (= :stop
            (label-mouse-event-handler state-atom :a nil
                                       {:type :mouse-clicked})))
-    (is (= {:selected-index 0
+    (is (= {:cart [:a]
+            :selected-index 0
             :selected-var :a
             :active-tab :selected-var}
-           (select-keys @state-atom [:selected-index :selected-var :active-tab])))
+           (select-keys @state-atom [:cart :selected-index :selected-var :active-tab])))
     (label-mouse-event-handler state-atom :b nil {:type :mouse-clicked})
-    (is (= {:selected-index 1
+    (is (= {:cart [:b]
+            :selected-index 1
             :selected-var :b}
-           (select-keys @state-atom [:selected-index :selected-var])))
+           (select-keys @state-atom [:cart :selected-index :selected-var])))
+    (testing "a command click adds the var to the cart"
+      (label-mouse-event-handler state-atom :a nil
+                                 {:type :mouse-clicked
+                                  :meta true})
+      (is (= [:b :a] (:cart @state-atom)))
+      (is (= :a (:selected-var @state-atom))))
     (clear-var-selection! state-atom)
     (is (nil? (:selected-index @state-atom)))
     (is (nil? (:selected-var @state-atom)))
+    (is (= [] (:cart @state-atom)))
     (is (= :group-layout (:active-tab @state-atom)))))
 
 (defn- text [text color font]
@@ -2246,7 +2534,9 @@
                                                    (:width node)
                                                    (:height node))])))
     :mouse-event-handler (fn [_node event]
-                           (if (and (contains? #{:mouse-clicked :mouse-wheel-rotated}
+                           (if (and (contains? #{:mouse-clicked
+                                                 :mouse-wheel-rotated
+                                                 :mouse-pressed}
                                                (:type event))
                                     (not= :going-down (:handling-phase event)))
                              :stop
@@ -2594,6 +2884,84 @@
                                     :active-tab :selected-var})))
         (is (not (fill-view? (panel-for {:selected-var ["example.a" "x"]}))))))))
 
+(defn- mouse-event-blocker
+  "Returns the node with a mouse event handler that stops the mouse events that
+  are not handled by its children."
+  [node]
+  (assoc node :mouse-event-handler
+         (fn [_node event]
+           (if (contains? #{:mouse-clicked
+                            :mouse-wheel-rotated
+                            :mouse-pressed}
+                          (:type event))
+             :stop
+             event))))
+
+(defn- chart-entry
+  [state-atom var font]
+  (chip/node [:chart-entry var]
+             (get (:namespace-colors @state-atom)
+                  (var-namespace var)
+                  [0.4 0.4 0.6])
+             (= var (:selected-var @state-atom))
+             (chip/text (var-label var) chip/text-color font)
+             (fn [_node event]
+               (if (= :mouse-clicked (:type event))
+                 (do
+                   (activate-cart-var! state-atom var)
+                   :stop)
+                 event))))
+
+(deftest test-chart-entry-activates-the-var
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "x"] ["example.a" "y"]]
+                                          :cart [["example.a" "x"] ["example.a" "y"]]
+                                          :selected-var ["example.a" "x"]
+                                          :selected-index 0
+                                          :namespace-colors {}
+                                          :version 0})
+        entry (chart-entry state-atom ["example.a" "y"] (visuals/default-font))]
+    (is (= [:chart-entry ["example.a" "y"]] (:local-id entry)))
+    (is (= :stop ((:mouse-event-handler entry) entry {:type :mouse-clicked})))
+    (is (= ["example.a" "y"] (:selected-var @state-atom)))
+    (is (= 1 (:selected-index @state-atom)))))
+
+(defn- chart-panel
+  "Returns the chart that lists the vars in the cart on the right edge of the
+  graph. The active var is highlighted and clicking a var makes it active."
+  [state-atom]
+  (let [state @state-atom
+        vars (:cart state)]
+    (when (seq vars)
+      (right-aligned
+       (mouse-event-blocker
+        (layouts/with-maximum-size
+          400 (/ (:canvas-height state) 2)
+          (panel-box
+           (layouts/vertically-2 {}
+                                 (map (fn [var]
+                                        [chart-entry state-atom var (small-spring-graph-font)])
+                                      vars)))))))))
+
+(deftest test-chart-panel-lists-the-cart-vars
+  (let [cart-vars [["example.a" "x"] ["example.b" "y"]]
+        panel (chart-panel
+               (dependable-atom/atom {:vars cart-vars
+                                      :cart cart-vars
+                                      :selected-var (second cart-vars)
+                                      :selected-index 1
+                                      :namespace-colors {"example.a" [1.0 0.0 0.0]
+                                                         "example.b" [0.0 1.0 0.0]}
+                                      :canvas-height 500
+                                      :version 0}))
+        chart-entries (filter (fn [node]
+                                (and (vector? node)
+                                     (identical? chart-entry (first node))))
+                              (tree-seq coll? seq panel))]
+    (is (= cart-vars (mapv #(nth % 2) chart-entries))))
+  (is (nil? (chart-panel (dependable-atom/atom {:cart []
+                                                :canvas-height 500
+                                                :version 0})))))
+
 (defn- spring-scene
   [state-atom]
   (let [state @state-atom
@@ -2611,7 +2979,9 @@
     (layouts/superimpose graph-scene
                          (when (or (seq (:tags state))
                                    (seq (:vars state)))
-                           [tabbed-panel state-atom]))))
+                           [tabbed-panel state-atom])
+                         (when (seq (:cart state))
+                           [chart-panel state-atom]))))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
   (let [state-atom (dependable-atom/atom
@@ -2656,7 +3026,14 @@
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= tabbed-panel (first (second (:children scene)))))))))
+        (is (= tabbed-panel (first (second (:children scene)))))))
+    (testing "the chart is shown when the cart has vars"
+      (swap! state-atom assoc :cart [["example.a" "x"]])
+      (let [scene (spring-scene state-atom)]
+        (is (= 3 (count (:children scene))))
+        (is (= :spring-view (:type (first (:children scene)))))
+        (is (= tabbed-panel (first (second (:children scene)))))
+        (is (= chart-panel (first (nth (:children scene) 2))))))))
 
 (defn spring-view [dependency-graph]
   (state/load-state!)
@@ -2688,6 +3065,10 @@
                             :meta-down? false
                             :selected-index nil
                             :selected-var nil
+                            :cart []
+                            :drag-start nil
+                            :drag-current nil
+                            :dragging? false
                             :active-tab :group-layout
                             :chip-selections {:group-layout {}
                                               :filters {}}
