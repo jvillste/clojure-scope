@@ -865,6 +865,65 @@
                  (- base-y (* head-width perpendicular-y)))
         (.closePath head-path)))))
 
+(defn- var-index
+  "Returns the index of the var in the state or nil when the var is not in the
+  graph."
+  [state var]
+  (first (keep-indexed (fn [index state-var]
+                         (when (= var state-var)
+                           index))
+                       (:vars state))))
+
+(deftest test-var-index
+  (is (= 1 (var-index {:vars [:a :b :c]} :b)))
+  (is (nil? (var-index {:vars [:a :b :c]} :d)))
+  (is (nil? (var-index {} :a))))
+
+(defn- cart-node-indices
+  "Returns the node indices of the vars in the cart."
+  [state]
+  (into #{}
+        (keep (fn [var]
+                (var-index state var)))
+        (:cart state)))
+
+(deftest test-cart-node-indices
+  (is (= #{1} (cart-node-indices {:vars [:a :b :c]
+                                  :cart [:b]})))
+  (is (= #{0 2} (cart-node-indices {:vars [:a :b :c]
+                                    :cart [:a :c :missing]})))
+  (is (= #{} (cart-node-indices {:vars [:a :b :c]}))))
+
+(defn- node-label-color
+  "Returns the color of the label of the node."
+  [state node-index]
+  (let [var (nth (:vars state) node-index)]
+    (cond
+      (= node-index (:selected-index state))
+      selected-label-color
+
+      (contains? (set (:cart state)) var)
+      cart-label-color
+
+      :else
+      (get (:namespace-colors state)
+           (var-namespace var)
+           [1.0 1.0 1.0]))))
+
+(deftest test-node-label-color
+  (let [state {:vars [["example.a" "x"] ["example.b" "y"]]
+               :cart [["example.b" "y"]]
+               :selected-index 0
+               :namespace-colors {"example.a" [0.1 0.2 0.3]
+                                  "example.b" [0.4 0.5 0.6]}}]
+    (testing "the selected var is highlighted"
+      (is (= selected-label-color (node-label-color state 0))))
+    (testing "the vars in the cart are highlighted with white"
+      (is (= cart-label-color (node-label-color state 1))))
+    (testing "the other vars use the namespace color"
+      (is (= [0.4 0.5 0.6]
+             (node-label-color (dissoc state :cart) 1))))))
+
 (defn- group-layout-node-indices
   "Returns the indices of the nodes that belong to the groups selected on the
   group layout tab. Without a selection every node belongs to the only group."
@@ -1007,10 +1066,13 @@
 (defn- visible-node-indices
   "Returns the indices of the nodes that are visible. A node is visible when it
   belongs to a group selected on the group layout tab and passes the filter tab
-  selection."
+  selection. When show only cart is on, only the vars in the cart are visible."
   [state]
-  (set/intersection (set (group-layout-node-indices state))
-                    (filtered-var-indices state)))
+  (let [visible-indices (set/intersection (set (group-layout-node-indices state))
+                                          (filtered-var-indices state))]
+    (if (:show-only-cart? state)
+      (set/intersection visible-indices (cart-node-indices state))
+      visible-indices)))
 
 (deftest test-visible-node-indices
   (let [base {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
@@ -1036,7 +1098,18 @@
              (visible-node-indices
               (-> base
                   (chip-selection/with-selected-namespaces :group-layout #{"example.b"})
-                  (chip-selection/with-selected-tag-ids :filters #{1}))))))))
+                  (chip-selection/with-selected-tag-ids :filters #{1}))))))
+    (testing "only the vars in the cart are visible when show only cart is on"
+      (is (= #{0 1}
+             (visible-node-indices
+              (assoc base
+                     :show-only-cart? true
+                     :cart [["example.a" "x"] ["example.a" "y"]]))))
+      (is (= #{}
+             (visible-node-indices
+              (assoc base
+                     :show-only-cart? true
+                     :cart [])))))))
 
 (defn- visible-edges
   [edges visible-node-indices]
@@ -1055,74 +1128,17 @@
   (when-let [scroll-state-atom (:source-scroll-state-atom state)]
     (reset! scroll-state-atom {:x 0 :y 0})))
 
-(defn- var-index
-  "Returns the index of the var in the state or nil when the var is not in the
-  graph."
-  [state var]
-  (first (keep-indexed (fn [index state-var]
-                         (when (= var state-var)
-                           index))
-                       (:vars state))))
-
-(deftest test-var-index
-  (is (= 1 (var-index {:vars [:a :b :c]} :b)))
-  (is (nil? (var-index {:vars [:a :b :c]} :d)))
-  (is (nil? (var-index {} :a))))
-
-(defn- cart-node-indices
-  "Returns the node indices of the vars in the cart."
-  [state]
-  (into #{}
-        (keep (fn [var]
-                (var-index state var)))
-        (:cart state)))
-
-(deftest test-cart-node-indices
-  (is (= #{1} (cart-node-indices {:vars [:a :b :c]
-                                  :cart [:b]})))
-  (is (= #{0 2} (cart-node-indices {:vars [:a :b :c]
-                                    :cart [:a :c :missing]})))
-  (is (= #{} (cart-node-indices {:vars [:a :b :c]}))))
-
-(defn- node-label-color
-  "Returns the color of the label of the node."
-  [state node-index]
-  (let [var (nth (:vars state) node-index)]
-    (cond
-      (= node-index (:selected-index state))
-      selected-label-color
-
-      (contains? (set (:cart state)) var)
-      cart-label-color
-
-      :else
-      (get (:namespace-colors state)
-           (var-namespace var)
-           [1.0 1.0 1.0]))))
-
-(deftest test-node-label-color
-  (let [state {:vars [["example.a" "x"] ["example.b" "y"]]
-               :cart [["example.b" "y"]]
-               :selected-index 0
-               :namespace-colors {"example.a" [0.1 0.2 0.3]
-                                  "example.b" [0.4 0.5 0.6]}}]
-    (testing "the selected var is highlighted"
-      (is (= selected-label-color (node-label-color state 0))))
-    (testing "the vars in the cart are highlighted with white"
-      (is (= cart-label-color (node-label-color state 1))))
-    (testing "the other vars use the namespace color"
-      (is (= [0.4 0.5 0.6]
-             (node-label-color (dissoc state :cart) 1))))))
-
 (defn- with-cart
   "Returns the state with the given cart and active var. The open tab is kept
-  open."
+  open. The show only cart filter is turned off when the cart becomes empty."
   [state cart active-var]
   (-> state
       (assoc :cart (vec cart)
              :selected-var active-var
              :selected-index (when active-var
                                (var-index state active-var)))
+      (cond-> (empty? cart)
+        (assoc :show-only-cart? false))
       (update :version inc)))
 
 (defn- select-var!
@@ -1194,13 +1210,154 @@
 
 (deftest test-set-cart-vars
   (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
+                                          :show-only-cart? true
                                           :version 0})]
     (set-cart-vars! state-atom [:c :a :c])
     (is (= {:cart [:c :a] :selected-var :a :selected-index 0}
            (select-keys @state-atom [:cart :selected-var :selected-index])))
-    (set-cart-vars! state-atom [])
-    (is (= {:cart [] :selected-var nil :selected-index nil}
-           (select-keys @state-atom [:cart :selected-var :selected-index])))))
+    (is (true? (:show-only-cart? @state-atom)))
+    (testing "clearing the cart turns off the show only cart filter"
+      (set-cart-vars! state-atom [])
+      (is (= {:cart [] :selected-var nil :selected-index nil}
+             (select-keys @state-atom [:cart :selected-var :selected-index])))
+      (is (false? (:show-only-cart? @state-atom))))))
+
+(defn- add-cart-vars!
+  "Adds the vars that are not in the cart yet. The given var becomes the active
+  var."
+  [state-atom vars active-var]
+  (swap! state-atom
+         (fn [state]
+           (let [cart (:cart state [])
+                 new-cart (into cart (remove (set cart) (distinct vars)))]
+             (with-cart state new-cart active-var))))
+  (reset-source-scroll! @state-atom))
+
+(deftest test-add-cart-vars
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
+                                          :cart [:a]
+                                          :selected-var :a
+                                          :version 0})]
+    (add-cart-vars! state-atom [:b :c :b] :b)
+    (is (= [:a :b :c] (:cart @state-atom)))
+    (is (= :b (:selected-var @state-atom)))
+    (is (= 1 (:selected-index @state-atom)))))
+
+(defn- dependency-neighbours
+  "Returns the dependencies of every node index."
+  [node-count edges]
+  (reduce (fn [neighbours [from-index to-index]]
+            (update neighbours from-index (fnil conj []) to-index))
+          (vec (repeat node-count []))
+          edges))
+
+(deftest test-dependency-neighbours
+  (is (= [[1 2] [2] [] [0]]
+         (dependency-neighbours 4 [[0 1] [0 2] [1 2] [3 0]]))))
+
+(defn- dependent-neighbours
+  "Returns the dependents of every node index."
+  [node-count edges]
+  (reduce (fn [neighbours [from-index to-index]]
+            (update neighbours to-index (fnil conj []) from-index))
+          (vec (repeat node-count []))
+          edges))
+
+(deftest test-dependent-neighbours
+  (is (= [[3] [0] [0 1] []]
+         (dependent-neighbours 4 [[0 1] [0 2] [1 2] [3 0]]))))
+
+(defn- undirected-neighbours
+  "Returns the neighbours of every node index in both directions."
+  [node-count edges]
+  (reduce (fn [neighbours [from-index to-index]]
+            (-> neighbours
+                (update from-index (fnil conj []) to-index)
+                (update to-index (fnil conj []) from-index)))
+          (vec (repeat node-count []))
+          edges))
+
+(deftest test-undirected-neighbours
+  (is (= [[1 2 3] [0 2] [0 1] [0]]
+         (undirected-neighbours 4 [[0 1] [0 2] [1 2] [3 0]]))))
+
+(defn- nearest-hop-vars
+  "Returns the vars that are the smallest number of hops away from the starting
+  node so that not all of them are in the cart yet. Hop levels whose vars are
+  all in the cart are skipped. Returns an empty vector when no new vars are
+  reachable."
+  [neighbours vars cart-var-set start-index]
+  (loop [frontier #{start-index}
+         visited #{start-index}]
+    (let [next-nodes (into #{}
+                           (mapcat (fn [node-index]
+                                     (remove visited (nth neighbours node-index))))
+                           frontier)]
+      (cond
+        (empty? next-nodes)
+        []
+
+        (every? #(contains? cart-var-set (nth vars %)) next-nodes)
+        (recur next-nodes (into visited next-nodes))
+
+        :else
+        (mapv #(nth vars %) (sort next-nodes))))))
+
+(deftest test-nearest-hop-vars
+  (let [neighbours (dependency-neighbours 4 [[0 1] [1 2] [1 3]])
+        vars [:a :b :c :d]]
+    (testing "takes the first hop whose vars are not all in the cart"
+      (is (= [:b] (nearest-hop-vars neighbours vars #{} 0)))
+      (is (= [:c :d] (nearest-hop-vars neighbours vars #{:b} 0)))
+      (is (= [:c :d] (nearest-hop-vars neighbours vars #{:b :c} 0))))
+    (testing "returns nothing when all reachable vars are in the cart"
+      (is (= [] (nearest-hop-vars neighbours vars #{:b :c :d} 0))))
+    (testing "returns nothing when there are no neighbours"
+      (is (= [] (nearest-hop-vars neighbours vars #{} 2))))))
+
+(defn- add-neighbour-hop-vars!
+  "Adds the var and the vars at the nearest hop distance in the given
+  direction. The other vars of the hop are added only if some of them are not
+  in the cart yet."
+  [state-atom var direction]
+  (let [state @state-atom
+        node-count (count (:vars state))
+        neighbours (case direction
+                     :dependencies (dependency-neighbours node-count (:edges state))
+                     :both (undirected-neighbours node-count (:edges state)))
+        start-index (var-index state var)
+        hop-vars (if (some? start-index)
+                   (nearest-hop-vars neighbours
+                                     (:vars state)
+                                     (set (:cart state))
+                                     start-index)
+                   [])]
+    (add-cart-vars! state-atom (into [var] hop-vars) var)))
+
+(deftest test-add-neighbour-hop-vars
+  (let [state-atom (dependable-atom/atom
+                    {:vars [:a :b :c :d]
+                     :edges [[0 1] [1 2] [1 3]]
+                     :cart [:a]
+                     :selected-var :a
+                     :selected-index 0
+                     :version 0})]
+    (testing "adds the dependencies of the var"
+      (add-neighbour-hop-vars! state-atom :a :dependencies)
+      (is (= [:a :b] (:cart @state-atom))))
+    (testing "skips the hop level that is already in the cart"
+      (add-neighbour-hop-vars! state-atom :a :dependencies)
+      (is (= [:a :b :c :d] (:cart @state-atom)))
+      (is (= :a (:selected-var @state-atom))))
+    (testing "adds dependencies and dependents with the both direction"
+      (reset! state-atom {:vars [:a :b :c :d]
+                          :edges [[0 1] [1 2] [1 3]]
+                          :cart [:d]
+                          :version 0})
+      (add-neighbour-hop-vars! state-atom :a :both)
+      (is (= [:d :a :b] (:cart @state-atom)))
+      (add-neighbour-hop-vars! state-atom :a :both)
+      (is (= [:d :a :b :c] (:cart @state-atom))))))
 
 (defn- toggle-cart-vars!
   "Adds the vars that are not in the cart and removes the ones that are. The
@@ -1807,6 +1964,16 @@
         (nil? node-index)
         (clear-var-selection! state-atom)
 
+        (and (:shift event) (chip/command-click? event))
+        (add-neighbour-hop-vars! state-atom
+                                 (nth (:vars state) node-index)
+                                 :both)
+
+        (:shift event)
+        (add-neighbour-hop-vars! state-atom
+                                 (nth (:vars state) node-index)
+                                 :dependencies)
+
         (chip/command-click? event)
         (toggle-cart-var! state-atom (nth (:vars state) node-index))
 
@@ -1966,8 +2133,17 @@
                       (not= :going-down (:handling-phase event)))]
     (when (and clicked?
                (some? (var-index @state-atom var)))
-      (if (chip/command-click? event)
+      (cond
+        (and (:shift event) (chip/command-click? event))
+        (add-neighbour-hop-vars! state-atom var :both)
+
+        (:shift event)
+        (add-neighbour-hop-vars! state-atom var :dependencies)
+
+        (chip/command-click? event)
         (toggle-cart-var! state-atom var)
+
+        :else
         (select-var! state-atom var)))
     (if clicked?
       :stop
@@ -2008,6 +2184,58 @@
     (is (= [] (:cart @state-atom)))
     (testing "clearing the selection keeps a tab that is still available open"
       (is (= :cart (:active-tab @state-atom))))))
+
+(deftest test-shift-click-label-adds-the-nearest-hop-vars-to-the-cart
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c :d]
+                                          :edges [[0 1] [1 2] [1 3]]
+                                          :cart [:d]
+                                          :selected-var :d
+                                          :selected-index 3
+                                          :active-tab :cart
+                                          :version 0})
+        shift-click {:type :mouse-clicked
+                     :shift true}]
+    (testing "adds the dependencies of the clicked var"
+      (label-mouse-event-handler state-atom :a nil shift-click)
+      (is (= [:d :a :b] (:cart @state-atom)))
+      (is (= :a (:selected-var @state-atom))))
+    (testing "a second shift click adds the next hop and keeps the open tab"
+      (label-mouse-event-handler state-atom :a nil shift-click)
+      (is (= [:d :a :b :c] (:cart @state-atom)))
+      (is (= :cart (:active-tab @state-atom))))))
+
+(deftest test-shift-command-click-label-adds-dependencies-and-dependents
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c :d]
+                                          :edges [[3 0] [0 1] [1 2]]
+                                          :cart []
+                                          :version 0})]
+    (label-mouse-event-handler state-atom :a nil
+                               {:type :mouse-clicked
+                                :shift true
+                                :meta true})
+    (is (= [:a :b :d] (:cart @state-atom)))))
+
+(deftest test-shift-click-node-adds-the-dependencies-to-the-cart
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
+                                          :edges [[0 1] [1 2]]
+                                          :positions-array (float-array [0.0 0.0 10.0 0.0 20.0 0.0])
+                                          :node-count 3
+                                          :canvas-width 1000
+                                          :canvas-height 700
+                                          :scale 1.0
+                                          :scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                                          :cart []
+                                          :selected-var nil
+                                          :version 0})]
+    (graph-mouse-event-handler state-atom
+                               #{0 1 2}
+                               nil
+                               {:type :mouse-clicked
+                                :handling-phase :on-target
+                                :shift true
+                                :local-x 60
+                                :local-y 60})
+    (is (= [:a :b] (:cart @state-atom)))))
 
 (defn- text [text color font]
   (visuals/static-text text
@@ -3182,25 +3410,78 @@
   (or (:cart-scroll-state-atom state)
       (dependable-atom/atom {:x 0 :y 0})))
 
+(def ^:private show-only-cart-button-color [0.3 0.55 0.4])
+
+(defn- set-show-only-cart!
+  [state-atom show-only-cart?]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc :show-only-cart? show-only-cart?)
+               (update :version inc)))))
+
+(defn- toggle-show-only-cart!
+  [state-atom]
+  (set-show-only-cart! state-atom
+                       (not (:show-only-cart? @state-atom))))
+
+(deftest test-toggle-show-only-cart
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (toggle-show-only-cart! state-atom)
+    (is (true? (:show-only-cart? @state-atom)))
+    (toggle-show-only-cart! state-atom)
+    (is (false? (:show-only-cart? @state-atom)))))
+
+(defn- show-only-cart-button
+  [state-atom font]
+  (let [show-only-cart? (:show-only-cart? @state-atom)]
+    (chip/node :show-only-cart
+               show-only-cart-button-color
+               show-only-cart?
+               (chip/text (if show-only-cart?
+                            "show all vars"
+                            "show only cart")
+                          chip/text-color
+                          font)
+               (fn [_node event]
+                 (if (= :mouse-clicked (:type event))
+                   (do
+                     (toggle-show-only-cart! state-atom)
+                     :stop)
+                   event)))))
+
+(deftest test-show-only-cart-button-toggles-the-filter
+  (let [state-atom (dependable-atom/atom {:show-only-cart? false
+                                          :version 0})
+        button (show-only-cart-button state-atom (visuals/default-font))]
+    (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
+    (is (true? (:show-only-cart? @state-atom)))
+    (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
+    (is (false? (:show-only-cart? @state-atom)))))
+
 (defn- cart-tab-content
   "Returns the contents of the cart tab: the vars in the cart shown like the
   labels in the graph, with the name, the namespace and the tags. Clicking a var
-  makes it the active var."
+  makes it the active var. The show only cart button filters the graph to the
+  vars in the cart."
   [state-atom font]
   (let [state @state-atom
         tags (:tags state)
         tag-colors (tag/tag-colors tags)
         tag-associations (:tag-associations state)]
-    (layouts/with-maximum-size
-      nil
-      (tab-content-maximum-height state)
-      (source-scroll-view
-       (cart-scroll-state-atom state)
-       (layouts/vertically-2
-        {}
-        (map (fn [var]
-               [cart-entry state-atom var tags tag-colors tag-associations])
-             (:cart state)))))))
+    (layouts/vertically-2
+     {}
+     (layouts/flow (show-only-cart-button state-atom font))
+     (layouts/with-maximum-size
+       nil
+       (tab-content-maximum-height state)
+       (source-scroll-view
+        (cart-scroll-state-atom state)
+        (layouts/vertically-2
+         {}
+         (map (fn [var]
+                [cart-entry state-atom var tags tag-colors tag-associations])
+              (:cart state))))))))
 
 (deftest test-cart-tab-lists-the-cart-vars
   (let [cart-vars [["example.a" "x"] ["example.b" "y"]]
@@ -3420,6 +3701,7 @@
                             :selected-index nil
                             :selected-var nil
                             :cart []
+                            :show-only-cart? false
                             :drag-start nil
                             :drag-current nil
                             :dragging? false

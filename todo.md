@@ -1,3 +1,0 @@
-- make shift clicking a var add all vars referred to by the clicked var to the cart. If they are alreayd in the cart, add all vars two hops a away and so on.
-- make command-shift-clicking a var add the clicked vars dependencies and dependents to the cart. If they are already in the cart add all nodes two hops away and so on.
-- add a button "show only cart" to the cart. When it is clicked, the graph is filtered to only vars in the cart. The button changes to "show all vars", that removes the filtering.
