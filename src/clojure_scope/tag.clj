@@ -4,6 +4,7 @@
   map of the application state, from a var to the set of its tag ids."
   (:require
    [clojure-scope.chip :as chip]
+   [clojure-scope.chip-selection :as chip-selection]
    [clojure-scope.state :as state]
    [clojure-scope.text-editor :as text-editor]
    [clojure.string :as string]
@@ -39,8 +40,6 @@
   {:tags (:tags @state/state-atom)
    :next-tag-id (:next-tag-id @state/state-atom)
    :tag-associations (:tag-associations @state/state-atom)
-   :selected-tag-id nil
-   :selected-tag-ids #{}
    :editing-tag-id nil})
 
 (defn- with-temporary-state-file
@@ -63,8 +62,6 @@
   (is (= #{:tags
            :next-tag-id
            :tag-associations
-           :selected-tag-id
-           :selected-tag-ids
            :editing-tag-id}
          (set (keys (initial-state)))))
   (is (empty? (:tags (initial-state))))
@@ -314,19 +311,6 @@
         (is (= [[0 0] [0 1]]
                (entries-of (tag-forest tags))))))))
 
-(defn selected-tag-ids
-  "Returns the tag ids selected for filtering the graph."
-  [state]
-  (or (:selected-tag-ids state)
-      (when-let [tag-id (:selected-tag-id state)]
-        #{tag-id})
-      #{}))
-
-(deftest test-selected-tag-ids
-  (is (= #{2} (selected-tag-ids {:selected-tag-id 2})))
-  (is (= #{1 2} (selected-tag-ids {:selected-tag-ids #{1 2}})))
-  (is (= #{} (selected-tag-ids {}))))
-
 (defn tag-var-indices-for-tag-ids
   "Returns the indices of the vars that are associated with any of the given
   tags. A var matches a tag when it is associated with the tag or with any tag
@@ -348,6 +332,26 @@
                                index))))
            vars))))
 
+(defn tag-var-indices-for-all-tag-ids
+  "Returns the indices of the vars that are associated with every given tag.
+  A var matches a tag when it is associated with the tag or with any tag that
+  is tagged with the tag transitively. With no tag ids, returns every var."
+  ([vars tag-associations tag-ids]
+   (tag-var-indices-for-all-tag-ids vars tag-associations [] tag-ids))
+  ([vars tag-associations tags tag-ids]
+   (let [tag-groups (mapv (fn [tag-id]
+                            (with-descendant-tag-ids tags #{tag-id}))
+                          tag-ids)]
+     (into #{}
+           (keep-indexed (fn [index var]
+                           (let [var-tag-ids (get tag-associations var #{})]
+                             (when (or (empty? tag-groups)
+                                       (every? (fn [tag-group]
+                                                 (some var-tag-ids tag-group))
+                                               tag-groups))
+                               index))))
+           vars))))
+
 (deftest test-tag-var-indices-for-tag-ids
   (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
         associations {["example.a" "x"] #{1 2}
@@ -359,6 +363,19 @@
       (is (= #{0 1 2} (tag-var-indices-for-tag-ids vars associations #{1 2}))))
     (is (= #{0 1 2} (tag-var-indices-for-tag-ids vars associations #{})))
     (is (= #{} (tag-var-indices-for-tag-ids vars associations #{3})))))
+
+(deftest test-tag-var-indices-for-all-tag-ids
+  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+        associations {["example.a" "x"] #{1 2}
+                      ["example.a" "y"] #{1}
+                      ["example.b" "z"] #{2}}]
+    (testing "only the vars that are associated with every tag are included"
+      (is (= #{0} (tag-var-indices-for-all-tag-ids vars associations #{1 2})))
+      (is (= #{0 1}
+             (tag-var-indices-for-all-tag-ids vars associations #{1}))))
+    (is (= #{0 1 2}
+           (tag-var-indices-for-all-tag-ids vars associations #{})))
+    (is (= #{} (tag-var-indices-for-all-tag-ids vars associations #{3})))))
 
 (deftest test-tag-var-indices-for-tag-ids-with-parent-tags
   (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
@@ -380,7 +397,7 @@
              (tag-var-indices-for-tag-ids vars associations tags #{0 1})))
       (is (= #{0 1 2}
              (tag-var-indices-for-tag-ids vars associations tags #{0 3}))))
-    (testing "a tag without descendants matches only itself"
+    (testing "a var without descendants matches only itself"
       (is (= #{2}
              (tag-var-indices-for-tag-ids vars associations tags #{3}))))))
 
@@ -507,124 +524,124 @@
     (is (= {var #{0 1}} (:tag-associations @state-atom)))
     (is (= 2 (:next-tag-id @state-atom)))))
 
-(defn- update-selected-tag-ids!
-  "Updates the tag filter selection and clears the selected var."
+(defn- update-tag-ids!
+  "Updates the selected tag ids of the tab."
+  [state-atom tab update-function]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (chip-selection/with-selected-tag-ids
+                 tab
+                 (update-function (chip-selection/tag-ids state tab)))
+               (update :version inc)))))
+
+(defn- update-disabled-tag-ids!
+  "Updates the disabled tag ids of the filter tab."
   [state-atom update-function]
   (swap! state-atom
          (fn [state]
-           (let [tag-ids (set (update-function (selected-tag-ids state)))]
-             (-> state
-                 (assoc :selected-index nil
-                        :selected-var nil
-                        :selected-tag-ids tag-ids
-                        :selected-tag-id (when (= 1 (count tag-ids))
-                                           (first tag-ids))
-                        :selection-depth 0)
-                 (update :version inc))))))
+           (-> state
+               (chip-selection/with-disabled-tag-ids
+                 :filters
+                 (update-function (chip-selection/disabled-tag-ids state :filters)))
+               (update :version inc)))))
 
 (defn- select-tag!
-  "Selects only the given tag and deselects all the other tags and the
-  namespaces. A selected tag is deselected instead. Clears the selected var."
-  [state-atom tag-id]
-  (if (contains? (selected-tag-ids @state-atom) tag-id)
-    (update-selected-tag-ids! state-atom
-                              (fn [tag-ids]
-                                (disj tag-ids tag-id)))
-    (swap! state-atom
-           (fn [state]
-             (-> state
-                 (assoc :selected-index nil
-                        :selected-var nil
-                        :selection-depth 0
-                        :selected-tag-ids #{tag-id}
-                        :selected-tag-id tag-id
-                        :selected-namespace nil
-                        :selected-namespaces #{})
-                 (update :version inc))))))
+  "Selects only the given tag on the tab, or deselects it when it is selected
+  already."
+  [state-atom tab tag-id]
+  (update-tag-ids! state-atom tab
+                   (fn [tag-ids]
+                     (if (contains? tag-ids tag-id)
+                       #{}
+                       #{tag-id}))))
 
 (deftest test-select-tag
-  (let [state-atom (dependable-atom/atom {:selected-index 2
-                                          :selected-var ["example" "var"]
-                                          :selected-tag-id nil
-                                          :selected-tag-ids #{}
-                                          :selected-namespace "example.a"
-                                          :selected-namespaces #{"example.a"}
-                                          :selection-depth 1
-                                          :version 0})]
-    (select-tag! state-atom 4)
-    (is (= {:selected-index nil
-            :selected-var nil
-            :selected-tag-id 4
-            :selected-tag-ids #{4}
-            :selected-namespace nil
-            :selected-namespaces #{}
-            :selection-depth 0}
-           (select-keys @state-atom [:selected-index
-                                     :selected-var
-                                     :selected-tag-id
-                                     :selected-tag-ids
-                                     :selected-namespace
-                                     :selected-namespaces
-                                     :selection-depth])))
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (select-tag! state-atom :group-layout 4)
+    (is (= #{4} (chip-selection/tag-ids @state-atom :group-layout)))
+    (testing "each tab has its own selection"
+      (is (= #{} (chip-selection/tag-ids @state-atom :filters))))
     (testing "a selected tag is deselected"
-      (select-tag! state-atom 4)
-      (is (= #{}
-             (selected-tag-ids @state-atom)))
-      (is (nil? (:selected-tag-id @state-atom))))))
+      (select-tag! state-atom :group-layout 4)
+      (is (= #{} (chip-selection/tag-ids @state-atom :group-layout))))))
 
-(defn- toggle-tag-filter!
-  "Adds the tag to the filter selection or removes it when it is already
-  selected."
-  [state-atom tag-id]
-  (update-selected-tag-ids! state-atom
-                            (fn [tag-ids]
-                              (if (contains? tag-ids tag-id)
-                                (disj tag-ids tag-id)
-                                (conj tag-ids tag-id)))))
+(defn- toggle-tag!
+  "Adds the tag to the selection of the tab or removes it when it is selected
+  already."
+  [state-atom tab tag-id]
+  (update-tag-ids! state-atom tab
+                   (fn [tag-ids]
+                     (if (contains? tag-ids tag-id)
+                       (disj tag-ids tag-id)
+                       (conj tag-ids tag-id)))))
 
-(deftest test-toggle-tag-filter
-  (let [state-atom (dependable-atom/atom {:selected-tag-ids #{1}
-                                          :version 0})]
-    (toggle-tag-filter! state-atom 2)
-    (is (= #{1 2} (selected-tag-ids @state-atom)))
-    (is (nil? (:selected-tag-id @state-atom)))
-    (toggle-tag-filter! state-atom 1)
-    (is (= #{2} (selected-tag-ids @state-atom)))
-    (is (= 2 (:selected-tag-id @state-atom)))))
+(deftest test-toggle-tag
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (toggle-tag! state-atom :filters 1)
+    (toggle-tag! state-atom :filters 2)
+    (is (= #{1 2} (chip-selection/tag-ids @state-atom :filters)))
+    (toggle-tag! state-atom :filters 1)
+    (is (= #{2} (chip-selection/tag-ids @state-atom :filters)))))
 
-(defn- toggle-tag-tree-filter!
-  "Selects the tag and all its transitive child tags. When they are all
-  selected already, deselects them all."
-  [state-atom tag-id]
+(defn- toggle-tag-tree!
+  "Selects the tag and all its transitive child tags on the tab. When they are
+  all selected already, deselects them all."
+  [state-atom tab tag-id]
   (let [tree-tag-ids (with-descendant-tag-ids (:tags @state-atom) #{tag-id})]
-    (update-selected-tag-ids!
-     state-atom
-     (fn [selected-tag-ids]
-       (if (every? selected-tag-ids tree-tag-ids)
-         (apply disj selected-tag-ids tree-tag-ids)
-         (into selected-tag-ids tree-tag-ids))))))
+    (update-tag-ids! state-atom tab
+                     (fn [tag-ids]
+                       (if (every? tag-ids tree-tag-ids)
+                         (apply disj tag-ids tree-tag-ids)
+                         (into tag-ids tree-tag-ids))))))
 
-(deftest test-toggle-tag-tree-filter
+(deftest test-toggle-tag-tree
   (let [state-atom (dependable-atom/atom
                     {:tags [{:id 0 :label "parent"}
                             {:id 1 :label "child" :parent-tag-ids #{0}}
                             {:id 2 :label "grand child" :parent-tag-ids #{1}}
                             {:id 3 :label "other"}]
-                     :selected-tag-ids #{3}
                      :version 0})]
+    (toggle-tag! state-atom :group-layout 3)
     (testing "selects the tag and all its transitive children"
-      (toggle-tag-tree-filter! state-atom 0)
-      (is (= #{0 1 2 3} (selected-tag-ids @state-atom)))
-      (is (nil? (:selected-tag-id @state-atom))))
+      (toggle-tag-tree! state-atom :group-layout 0)
+      (is (= #{0 1 2 3} (chip-selection/tag-ids @state-atom :group-layout))))
     (testing "deselects the subtree when it is selected already"
-      (toggle-tag-tree-filter! state-atom 1)
-      (is (= #{0 3} (selected-tag-ids @state-atom))))
+      (toggle-tag-tree! state-atom :group-layout 1)
+      (is (= #{0 3} (chip-selection/tag-ids @state-atom :group-layout))))
     (testing "selects the subtree again when only a part of it is selected"
-      (toggle-tag-tree-filter! state-atom 0)
-      (is (= #{0 1 2 3} (selected-tag-ids @state-atom))))
+      (toggle-tag-tree! state-atom :group-layout 0)
+      (is (= #{0 1 2 3} (chip-selection/tag-ids @state-atom :group-layout))))
     (testing "deselects the whole subtree when it is selected"
-      (toggle-tag-tree-filter! state-atom 0)
-      (is (= #{3} (selected-tag-ids @state-atom))))))
+      (toggle-tag-tree! state-atom :group-layout 0)
+      (is (= #{3} (chip-selection/tag-ids @state-atom :group-layout))))))
+
+(defn- disable-tag!
+  "Disables the tag on the filter tab, or makes it unselected when it is
+  disabled already."
+  [state-atom tag-id]
+  (update-disabled-tag-ids!
+   state-atom
+   (fn [disabled-tag-ids]
+     (if (contains? disabled-tag-ids tag-id)
+       (disj disabled-tag-ids tag-id)
+       (conj disabled-tag-ids tag-id)))))
+
+(deftest test-disable-tag
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (select-tag! state-atom :filters 1)
+    (testing "disabling a selected tag hides its vars and deselects it"
+      (disable-tag! state-atom 1)
+      (is (= #{} (chip-selection/tag-ids @state-atom :filters)))
+      (is (= #{1} (chip-selection/disabled-tag-ids @state-atom :filters))))
+    (testing "disabling a disabled tag makes it unselected"
+      (disable-tag! state-atom 1)
+      (is (= #{} (chip-selection/disabled-tag-ids @state-atom :filters))))
+    (testing "selecting a disabled tag enables it"
+      (disable-tag! state-atom 1)
+      (select-tag! state-atom :filters 1)
+      (is (= #{1} (chip-selection/tag-ids @state-atom :filters)))
+      (is (= #{} (chip-selection/disabled-tag-ids @state-atom :filters))))))
 
 (defn- toggle-association!
   [state-atom tag-id]
@@ -706,24 +723,42 @@
     (is (= event (handler nil event)))
     (is (= {var #{3}} (:tag-associations @state-atom)))))
 
+(defn- single-selected-tag-id
+  "Returns the tag id of the group layout tab when exactly one tag is
+  selected there."
+  [state]
+  (let [tag-ids (chip-selection/tag-ids state :group-layout)]
+    (when (= 1 (count tag-ids))
+      (first tag-ids))))
+
 (defn- filter-chip-mouse-event-handler
-  [state-atom tag _node event]
+  [state-atom tab tag _node event]
   (let [clicked? (and (= :mouse-clicked (:type event))
                       (not= :going-down (:handling-phase event)))
-        parent-tag-id (:selected-tag-id @state-atom)]
+        parent-tag-id (single-selected-tag-id @state-atom)]
     (when clicked?
-      (cond
-        (and (:shift event) (chip/command-click? event))
-        (toggle-tag-tree-filter! state-atom (:id tag))
+      (if (= tab :filters)
+        (cond
+          (:shift event)
+          (disable-tag! state-atom (:id tag))
 
-        (and (:shift event) parent-tag-id)
-        (toggle-parent-tag! state-atom parent-tag-id (:id tag))
+          (chip/command-click? event)
+          (toggle-tag! state-atom tab (:id tag))
 
-        (chip/command-click? event)
-        (toggle-tag-filter! state-atom (:id tag))
+          :else
+          (select-tag! state-atom tab (:id tag)))
+        (cond
+          (and (:shift event) (chip/command-click? event))
+          (toggle-tag-tree! state-atom tab (:id tag))
 
-        :else
-        (select-tag! state-atom (:id tag))))
+          (and (:shift event) parent-tag-id)
+          (toggle-parent-tag! state-atom parent-tag-id (:id tag))
+
+          (chip/command-click? event)
+          (toggle-tag! state-atom tab (:id tag))
+
+          :else
+          (select-tag! state-atom tab (:id tag)))))
     (if clicked?
       :stop
       event)))
@@ -732,34 +767,36 @@
   (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "parent"}
                                                  {:id 1 :label "child" :parent-tag-ids #{0}}
                                                  {:id 2 :label "other"}]
-                                          :selected-tag-ids #{2}
                                           :version 0})
         event {:type :mouse-clicked
                :shift true
                :meta true
                :handling-phase :on-target}]
+    (select-tag! state-atom :group-layout 2)
     (is (= :stop (filter-chip-mouse-event-handler state-atom
+                                                  :group-layout
                                                   {:id 0 :label "parent"}
                                                   nil
                                                   event)))
-    (is (= #{0 1 2} (selected-tag-ids @state-atom)))
+    (is (= #{0 1 2} (chip-selection/tag-ids @state-atom :group-layout)))
     (testing "a second shift command click deselects the tag tree"
       (filter-chip-mouse-event-handler state-atom
+                                       :group-layout
                                        {:id 0 :label "parent"}
                                        nil
                                        event)
-      (is (= #{2} (selected-tag-ids @state-atom))))))
+      (is (= #{2} (chip-selection/tag-ids @state-atom :group-layout))))))
 
 (deftest test-shift-click-filter-chip-makes-the-tag-a-child-of-the-selected-tag
   (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "parent"}
                                                  {:id 1 :label "child"}]
-                                          :selected-tag-id 0
-                                          :selected-tag-ids #{0}
                                           :version 0})
         event {:type :mouse-clicked
                :shift true
                :handling-phase :on-target}]
+    (select-tag! state-atom :group-layout 0)
     (is (= :stop (filter-chip-mouse-event-handler state-atom
+                                                  :group-layout
                                                   {:id 1 :label "child"}
                                                   nil
                                                   event)))
@@ -768,12 +805,27 @@
            (:tags @state-atom)))
     (testing "a second shift click removes the parent relation"
       (filter-chip-mouse-event-handler state-atom
+                                       :group-layout
                                        {:id 1 :label "child"}
                                        nil
                                        event)
       (is (= [{:id 0 :label "parent"}
               {:id 1 :label "child"}]
              (:tags @state-atom))))))
+
+(deftest test-shift-click-filter-chip-disables-the-tag
+  (let [state-atom (dependable-atom/atom {:version 0})
+        event {:type :mouse-clicked
+               :shift true
+               :handling-phase :on-target}]
+    (select-tag! state-atom :filters 1)
+    (filter-chip-mouse-event-handler state-atom :filters {:id 1 :label "tag"} nil event)
+    (is (= #{} (chip-selection/tag-ids @state-atom :filters)))
+    (is (= #{1} (chip-selection/disabled-tag-ids @state-atom :filters)))
+    (testing "a shift click on a disabled tag makes it unselected"
+      (filter-chip-mouse-event-handler state-atom :filters {:id 1 :label "tag"} nil event)
+      (is (= #{} (chip-selection/disabled-tag-ids @state-atom :filters)))
+      (is (= #{} (chip-selection/tag-ids @state-atom :filters))))))
 
 (defn- graph-chip-mouse-event-handler
   [state-atom tag _node event]
@@ -783,39 +835,31 @@
                       (not= :going-down (:handling-phase event)))]
     (when clicked?
       (cond
-        (and (:shift event) (chip/command-click? event))
-        (toggle-tag-tree-filter! state-atom (:id tag))
+        (:shift event)
+        (disable-tag! state-atom (:id tag))
 
         (chip/command-click? event)
-        (toggle-tag-filter! state-atom (:id tag))
+        (toggle-tag! state-atom :filters (:id tag))
 
         :else
-        (select-tag! state-atom (:id tag))))
+        (select-tag! state-atom :filters (:id tag))))
     (if clicked?
       :stop
       event)))
 
 (deftest test-graph-chip-click-selects-the-tag
-  (let [state-atom (dependable-atom/atom {:selected-index 1
-                                          :selected-var ["example" "var"]
-                                          :selected-tag-id nil
-                                          :selected-tag-ids #{}
-                                          :selection-depth 1
-                                          :version 0})]
+  (let [state-atom (dependable-atom/atom {:version 0})]
     (is (= :stop
            (graph-chip-mouse-event-handler state-atom
                                            {:id 2 :label "tag"}
                                            nil
                                            {:type :mouse-clicked
                                             :handling-phase :on-target})))
-    (is (= 2 (:selected-tag-id @state-atom)))
-    (is (= #{2} (:selected-tag-ids @state-atom)))
-    (is (nil? (:selected-var @state-atom)))))
+    (is (= #{2} (chip-selection/tag-ids @state-atom :filters)))))
 
 (deftest test-command-click-graph-chip-adds-the-tag-to-the-filter
-  (let [state-atom (dependable-atom/atom {:selected-tag-ids #{1}
-                                          :selected-namespaces #{"example.a"}
-                                          :version 0})]
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (select-tag! state-atom :filters 1)
     (is (= :stop
            (graph-chip-mouse-event-handler state-atom
                                            {:id 2 :label "tag"}
@@ -823,8 +867,7 @@
                                            {:type :mouse-clicked
                                             :meta true
                                             :handling-phase :on-target})))
-    (is (= #{1 2} (selected-tag-ids @state-atom)))
-    (is (= #{"example.a"} (:selected-namespaces @state-atom)))
+    (is (= #{1 2} (chip-selection/tag-ids @state-atom :filters)))
     (is (= :stop
            (graph-chip-mouse-event-handler state-atom
                                            {:id 1 :label "tag"}
@@ -832,7 +875,7 @@
                                            {:type :mouse-clicked
                                             :meta true
                                             :handling-phase :on-target})))
-    (is (= #{2} (selected-tag-ids @state-atom)))))
+    (is (= #{2} (chip-selection/tag-ids @state-atom :filters)))))
 
 (defn create-graph-chip
   "Creates the chip that shows a tag under a var label in the graph."
@@ -845,13 +888,14 @@
                (graph-chip-mouse-event-handler state-atom tag node event))))
 
 (defn- create-filter-chip
-  [state-atom tag color selected? font]
+  [state-atom tab tag color selected? disabled? font]
   (chip/node [:tag (:id tag)]
              color
              selected?
+             disabled?
              (chip/text (:label tag) chip/text-color font)
              (fn [node event]
-               (filter-chip-mouse-event-handler state-atom tag node event))))
+               (filter-chip-mouse-event-handler state-atom tab tag node event))))
 
 (defn- create-list-chip
   [state-atom tag color selected? font]
@@ -970,29 +1014,35 @@
               [[create-add-tag-button state-atom font]])))))
 
 (defn tag-filter-list
-  "Returns the chips of all tags for filtering the graph. The tags are shown
-  hierarchically. A plain click selects only the tag, a command click adds the
-  tag to the selection, a shift click makes the tag a child of the selected tag
-  and a shift command click toggles the tag and all its transitive child tags."
-  [state-atom font]
+  "Returns the chips of all tags for the tab. The tags are shown
+  hierarchically. On the group layout tab a plain click selects only the tag, a
+  command click adds the tag to the selection, a shift click makes the tag a
+  child of the selected tag and a shift command click toggles the tag and all
+  its transitive child tags. On the filter tab a shift click disables the tag
+  and the other clicks select or deselect it."
+  [state-atom tab font]
   (let [{:keys [tags]} @state-atom
         colors (tag-colors tags)
-        selected-ids (selected-tag-ids @state-atom)]
+        selected-ids (chip-selection/tag-ids @state-atom tab)
+        disabled-ids (chip-selection/disabled-tag-ids @state-atom tab)]
     (layouts/with-margins 0 0 8 0
       (apply layouts/flow
              (tag-hierarchy
               (tag-forest tags)
               (fn [tag]
-                [create-filter-chip state-atom tag
+                [create-filter-chip state-atom tab tag
                  (get colors (:id tag) fallback-color)
                  (contains? selected-ids (:id tag))
+                 (contains? disabled-ids (:id tag))
                  font]))))))
 
 (deftest test-tag-filter-list-contains-a-chip-for-each-tag
   (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "first"}
                                                  {:id 1 :label "second"}]
-                                          :selected-tag-ids #{1}})
-        tree-nodes (-> (tag-filter-list state-atom (visuals/default-font))
+                                          :version 0})
+        state-atom (dependable-atom/atom
+                    (chip-selection/with-selected-tag-ids @state-atom :group-layout #{1}))
+        tree-nodes (-> (tag-filter-list state-atom :group-layout (visuals/default-font))
                        :children
                        first
                        :children)
@@ -1000,13 +1050,32 @@
     (is (= [create-filter-chip create-filter-chip]
            (map first view-calls)))
     (is (= [false true]
-           (map #(nth % 4) view-calls)))))
+           (map #(nth % 5) view-calls)))
+    (is (= [false false]
+           (map #(nth % 6) view-calls)))))
+
+(deftest test-tag-filter-list-shows-disabled-tags
+  (let [state-atom (dependable-atom/atom
+                    {:tags [{:id 0 :label "first"}
+                            {:id 1 :label "second"}]
+                     :version 0})
+        state-atom (dependable-atom/atom
+                    (chip-selection/with-disabled-tag-ids @state-atom :filters #{1}))
+        tree-nodes (-> (tag-filter-list state-atom :filters (visuals/default-font))
+                       :children
+                       first
+                       :children)
+        view-calls (map (comp first :children) tree-nodes)]
+    (is (= [false false]
+           (map #(nth % 5) view-calls)))
+    (is (= [false true]
+           (map #(nth % 6) view-calls)))))
 
 (deftest test-tag-filter-list-shows-tags-hierarchically
   (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "feature"}
                                                  {:id 1 :label "child" :parent-tag-ids #{0}}]
-                                          :selected-tag-ids #{}})
-        tree-nodes (-> (tag-filter-list state-atom (visuals/default-font))
+                                          :version 0})
+        tree-nodes (-> (tag-filter-list state-atom :group-layout (visuals/default-font))
                        :children
                        first
                        :children)

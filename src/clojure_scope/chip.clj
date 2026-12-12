@@ -52,19 +52,36 @@
                   (< unselected-value selected-value))
                 (map vector selected-color unselected-color)))))
 
+(def ^:private disabled-color [0.35 0.35 0.35])
+
 (defn node
   "Returns a chip with the given local id, color and child. A selected chip is
-  drawn with a border."
-  [local-id color selected? child mouse-event-handler]
-  (assoc (layouts/with-margin outer-margin
-           (layouts/box margin
-                        (visuals/rectangle-2 :fill-color (background-color color selected?)
-                                             :draw-color (when selected? border-color)
-                                             :line-width (if selected? border-line-width 0)
-                                             :corner-arc-radius corner-arc-radius)
-                        child))
-         :local-id local-id
-         :mouse-event-handler mouse-event-handler))
+  drawn with a border and a disabled chip is drawn with a gray background."
+  ([local-id color selected? child mouse-event-handler]
+   (node local-id color selected? false child mouse-event-handler))
+  ([local-id color selected? disabled? child mouse-event-handler]
+   (assoc (layouts/with-margin outer-margin
+            (layouts/box margin
+                         (visuals/rectangle-2 :fill-color (if disabled?
+                                                            disabled-color
+                                                            (background-color color selected?))
+                                              :draw-color (when selected? border-color)
+                                              :line-width (if selected? border-line-width 0)
+                                              :corner-arc-radius corner-arc-radius)
+                         child))
+          :local-id local-id
+          :mouse-event-handler mouse-event-handler)))
+
+(deftest test-disabled-node-has-gray-background
+  (let [fill-color (fn [node]
+                     (-> node :children first :children first :fill-color))
+        chip (node [:tag 0]
+                   [0.5 0.0 0.0]
+                   false
+                   true
+                   (text "tag" text-color (visuals/default-font))
+                   (fn [_node _event]))]
+    (is (= disabled-color (fill-color chip)))))
 
 (deftest test-node-draw-color-has-alpha
   (let [draw-color (fn [selected?]

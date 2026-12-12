@@ -3,6 +3,7 @@
    [clojure-scope.async-renderer :as async-renderer]
    [clojure-scope.call-tree :as call-tree]
    [clojure-scope.chip :as chip]
+   [clojure-scope.chip-selection :as chip-selection]
    [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
    [clojure-scope.group-layout :as group-layout]
@@ -409,7 +410,7 @@
                        2
                        (arrow-head-coordinates from to))]})
 
-(declare restart-simulation! clear-selection! apply-group-layout!
+(declare restart-simulation! clear-var-selection! apply-group-layout!
          current-group-layout-signature)
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
@@ -418,7 +419,7 @@
          (= :escape (:key event))
          (not= :descent (:phase event)))
     (do
-      (clear-selection! state-atom)
+      (clear-var-selection! state-atom)
       :stop-propagation)
 
     (and (= :key-pressed (:type event))
@@ -426,10 +427,8 @@
          (not (:is-auto-repeat event))
          (not (:handled? event)))
     (do
-      (if (:group-layout? @state-atom)
-        (apply-group-layout! state-atom
-                             (current-group-layout-signature @state-atom))
-        (restart-simulation! state-atom))
+      (apply-group-layout! state-atom
+                           (current-group-layout-signature @state-atom))
       event)
 
     (and (= :key-pressed (:type event))
@@ -496,18 +495,21 @@
                                                         :phase :ascent))))
       (is (nil? (:selected-index @state-atom))))))
 
-(deftest test-escape-clears-tag-selection
-  (let [state-atom (dependable-atom/atom {:selected-index nil
-                                          :selected-var nil
-                                          :selected-tag-ids #{1 2}
-                                          :selection-depth 0
-                                          :version 0})]
+(deftest test-escape-does-not-clear-the-chip-selections
+  (let [state-atom (dependable-atom/atom
+                    (-> {:selected-index 1
+                         :selected-var ["example.a" "x"]
+                         :version 0}
+                        (chip-selection/with-selected-tag-ids :group-layout #{1 2})
+                        (chip-selection/with-selected-namespaces :filters #{"example.a"})))]
     (is (= :stop-propagation
            (spring-view-keyboard-event-handler state-atom
                                                nil
                                                {:type :key-pressed
                                                 :key :escape})))
-    (is (= #{} (tag/selected-tag-ids @state-atom)))))
+    (is (nil? (:selected-var @state-atom)))
+    (is (= #{1 2} (chip-selection/tag-ids @state-atom :group-layout)))
+    (is (= #{"example.a"} (chip-selection/namespaces @state-atom :filters)))))
 
 (deftest test-command-plus-and-minus-change-the-font-size
   (let [previous-font-size @font-size-atom
@@ -559,7 +561,6 @@
                      :scale 1.0
                      :position-lock (Object.)
                      :simulation-token (Object.)
-                     :group-layout? true
                      :version 0})]
     (spring-view-keyboard-event-handler state-atom
                                         nil
@@ -594,7 +595,7 @@
     (and (= :mouse-clicked (:type event))
          (not= :going-down (:handling-phase event)))
     (do
-      (clear-selection! state-atom)
+      (clear-var-selection! state-atom)
       :stop)
 
     (and (= :mouse-wheel-rotated
@@ -854,124 +855,178 @@
                  (- base-y (* head-width perpendicular-y)))
         (.closePath head-path)))))
 
-(defn- visible-node-indices
-  "Returns the node indices within max-hop-distance of selected-index. With no
-  selection, returns every node."
-  [node-count edges selected-index max-hop-distance]
-  (if (nil? selected-index)
-    (set (range node-count))
-    (loop [frontier #{selected-index}
-           visited #{selected-index}
-           distance 0]
-      (if (or (>= distance (or max-hop-distance 0))
-              (empty? frontier))
-        visited
-        (let [next-nodes (into #{}
-                               (keep (fn [[from-index to-index]]
-                                       (cond
-                                         (contains? frontier from-index) to-index
-                                         (contains? frontier to-index) from-index))
-                                     edges))]
-          (recur next-nodes
-                 (into visited next-nodes)
-                 (inc distance)))))))
-
-(deftest test-visible-node-indices
-  (let [edges [[0 1] [1 2] [2 3]]]
-    (is (= #{0 1 2 3} (visible-node-indices 4 edges nil 0)))
-    (is (= #{0 1} (visible-node-indices 4 edges 0 1)))
-    (is (= #{0 1 2} (visible-node-indices 4 edges 0 2)))
-    (is (= #{0 1 2 3} (visible-node-indices 4 edges 0 3)))
-    (is (= #{0 1 2} (visible-node-indices 4 edges 1 1)))
-    (is (= #{1} (visible-node-indices 4 edges 1 0)))))
-
-(defn- visible-node-indices-for-filters
-  "Returns the node indices that match the selected tags and namespaces. A
-  node is visible when it matches any of the selected tags or namespaces. When
-  no filter is selected, returns the nodes around the selected node."
+(defn- group-layout-node-indices
+  "Returns the indices of the nodes that belong to the groups selected on the
+  group layout tab. Without a selection every node belongs to the only group."
   [state]
-  (let [selected-tag-ids (tag/selected-tag-ids state)
-        selected-namespaces (namespace-filter/selected-namespaces state)
-        tag-filtered-indices (when (seq selected-tag-ids)
-                               (tag/tag-var-indices-for-tag-ids (:vars state)
-                                                                (:tag-associations state)
-                                                                (:tags state)
-                                                                selected-tag-ids))
-        namespace-filtered-indices (when (seq selected-namespaces)
-                                     (namespace-filter/var-indices-for-namespaces
-                                      (:vars state)
-                                      selected-namespaces))]
+  (let [selected-namespaces (chip-selection/namespaces state :group-layout)
+        selected-tag-ids (chip-selection/tag-ids state :group-layout)
+        tag-indices (when (seq selected-tag-ids)
+                      (tag/tag-var-indices-for-tag-ids (:vars state)
+                                                       (:tag-associations state)
+                                                       (:tags state)
+                                                       selected-tag-ids))
+        namespace-indices (when (seq selected-namespaces)
+                            (namespace-filter/var-indices-for-namespaces
+                             (:vars state)
+                             selected-namespaces))]
     (cond
-      (and tag-filtered-indices namespace-filtered-indices)
-      (set/union tag-filtered-indices namespace-filtered-indices)
+      (and tag-indices namespace-indices)
+      (vec (sort (set/union tag-indices namespace-indices)))
 
-      tag-filtered-indices
-      tag-filtered-indices
+      tag-indices
+      (vec (sort tag-indices))
 
-      namespace-filtered-indices
-      namespace-filtered-indices
+      namespace-indices
+      (vec (sort namespace-indices))
 
       :else
-      (visible-node-indices (:node-count state)
-                            (:edges state)
-                            (:selected-index state)
-                            (:selection-depth state)))))
+      (vec (range (count (:vars state)))))))
 
-(deftest test-visible-node-indices-for-filters
-  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
-        base {:node-count 3
-              :edges []
-              :vars vars
-              :tags [{:id 1 :label "one"}]
-              :tag-associations {["example.a" "x"] #{1}
-                                 ["example.b" "z"] #{1}}
-              :selected-index nil
-              :selection-depth 0}]
-    (testing "without filters every node is visible"
-      (is (= #{0 1 2} (visible-node-indices-for-filters base))))
-    (testing "a tag filter"
-      (is (= #{0 2}
-             (visible-node-indices-for-filters
-              (assoc base :selected-tag-ids #{1})))))
-    (testing "a namespace filter"
-      (is (= #{0 1}
-             (visible-node-indices-for-filters
-              (assoc base :selected-namespaces #{"example.a"})))))
-    (testing "the nodes of the selected tags and namespaces are all visible"
-      (is (= #{0 1 2}
-             (visible-node-indices-for-filters
-              (assoc base
-                     :selected-tag-ids #{1}
-                     :selected-namespaces #{"example.a"})))))
-    (testing "a filter overrides the selection context"
-      (is (= #{0 1}
-             (visible-node-indices-for-filters
-              (assoc base
-                     :selected-index 1
-                     :selection-depth 0
-                     :selected-namespaces #{"example.a"})))))))
-
-(deftest test-visible-node-indices-for-filters-shows-all-selected-groups
-  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
-        base {:node-count 3
-              :edges []
-              :vars vars
+(deftest test-group-layout-node-indices
+  (let [base {:vars [["example.a" "x"] ["example.b" "y"] ["example.a" "z"]]
               :tags [{:id 1 :label "first"}
                      {:id 2 :label "second"}]
               :tag-associations {["example.a" "x"] #{1}
-                                 ["example.b" "z"] #{2}}
-              :selected-index nil
-              :selection-depth 0}]
-    (testing "several selected tags show the nodes of all of them"
-      (is (= #{0 2}
-             (visible-node-indices-for-filters
-              (assoc base :selected-tag-ids #{1 2})))))
-    (testing "selected tags and namespaces all stay visible"
-      (is (= #{0 1 2}
-             (visible-node-indices-for-filters
-              (assoc base
-                     :selected-tag-ids #{1 2}
-                     :selected-namespaces #{"example.a"})))))))
+                                 ["example.b" "y"] #{2}}}]
+    (testing "every node belongs to the layout without a selection"
+      (is (= [0 1 2] (group-layout-node-indices base))))
+    (testing "the nodes of the selected tags are laid out"
+      (is (= [0]
+             (group-layout-node-indices
+              (chip-selection/with-selected-tag-ids base :group-layout #{1}))))
+      (is (= [0 1]
+             (group-layout-node-indices
+              (chip-selection/with-selected-tag-ids base :group-layout #{1 2})))))
+    (testing "the nodes of the selected namespaces are laid out"
+      (is (= [0 2]
+             (group-layout-node-indices
+              (chip-selection/with-selected-namespaces base :group-layout #{"example.a"})))))
+    (testing "the selected tags and namespaces are all laid out"
+      (is (= [0 1 2]
+             (group-layout-node-indices
+              (-> base
+                  (chip-selection/with-selected-tag-ids :group-layout #{2})
+                  (chip-selection/with-selected-namespaces :group-layout #{"example.a"}))))))))
+
+(defn- filtered-var-indices
+  "Returns the indices of the vars that pass the filter tab selection. A var
+  must have all the selected tags and belong to one of the selected namespaces.
+  A var that has a disabled tag or namespace is hidden."
+  [state]
+  (let [selected-tag-ids (chip-selection/tag-ids state :filters)
+        selected-namespaces (chip-selection/namespaces state :filters)
+        disabled-tag-ids (chip-selection/disabled-tag-ids state :filters)
+        disabled-namespaces (chip-selection/disabled-namespaces state :filters)
+        tag-indices (when (seq selected-tag-ids)
+                      (tag/tag-var-indices-for-all-tag-ids (:vars state)
+                                                           (:tag-associations state)
+                                                           (:tags state)
+                                                           selected-tag-ids))
+        namespace-indices (when (seq selected-namespaces)
+                            (namespace-filter/var-indices-for-namespaces
+                             (:vars state)
+                             selected-namespaces))
+        selected-indices (cond
+                           (and tag-indices namespace-indices)
+                           (set/intersection tag-indices namespace-indices)
+
+                           tag-indices
+                           tag-indices
+
+                           namespace-indices
+                           namespace-indices
+
+                           :else
+                           (set (range (count (:vars state)))))
+        disabled-indices (cond-> #{}
+                           (seq disabled-tag-ids)
+                           (into (tag/tag-var-indices-for-tag-ids (:vars state)
+                                                                  (:tag-associations state)
+                                                                  (:tags state)
+                                                                  disabled-tag-ids))
+                           (seq disabled-namespaces)
+                           (into (namespace-filter/var-indices-for-namespaces
+                                  (:vars state)
+                                  disabled-namespaces)))]
+    (set/difference selected-indices disabled-indices)))
+
+(deftest test-filtered-var-indices
+  (let [base {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+              :tags [{:id 1 :label "first"}
+                     {:id 2 :label "second"}]
+              :tag-associations {["example.a" "x"] #{1 2}
+                                 ["example.a" "y"] #{1}
+                                 ["example.b" "z"] #{2}}}]
+    (testing "every var passes without a filter"
+      (is (= #{0 1 2} (filtered-var-indices base))))
+    (testing "a var must have all the selected tags"
+      (is (= #{0}
+             (filtered-var-indices
+              (chip-selection/with-selected-tag-ids base :filters #{1 2}))))))
+  (let [base {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+              :tags [{:id 1 :label "first"}
+                     {:id 2 :label "second"}]
+              :tag-associations {["example.a" "x"] #{1}
+                                 ["example.a" "y"] #{1}
+                                 ["example.b" "z"] #{2}}}]
+    (testing "a var must belong to one of the selected namespaces"
+      (is (= #{0 1}
+             (filtered-var-indices
+              (chip-selection/with-selected-namespaces base :filters #{"example.a"})))))
+    (testing "the selected tags and namespaces combine"
+      (is (= #{0 1}
+             (filtered-var-indices
+              (-> base
+                  (chip-selection/with-selected-tag-ids :filters #{1})
+                  (chip-selection/with-selected-namespaces :filters #{"example.a"})))))
+      (is (= #{}
+             (filtered-var-indices
+              (-> base
+                  (chip-selection/with-selected-tag-ids :filters #{2})
+                  (chip-selection/with-selected-namespaces :filters #{"example.a"}))))))
+    (testing "a disabled tag hides the vars that have it"
+      (is (= #{2}
+             (filtered-var-indices
+              (chip-selection/with-disabled-tag-ids base :filters #{1})))))
+    (testing "a disabled namespace hides the vars in it"
+      (is (= #{2}
+             (filtered-var-indices
+              (chip-selection/with-disabled-namespaces base :filters #{"example.a"})))))))
+
+(defn- visible-node-indices
+  "Returns the indices of the nodes that are visible. A node is visible when it
+  belongs to a group selected on the group layout tab and passes the filter tab
+  selection."
+  [state]
+  (set/intersection (set (group-layout-node-indices state))
+                    (filtered-var-indices state)))
+
+(deftest test-visible-node-indices
+  (let [base {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+              :tags [{:id 1 :label "first"}
+                     {:id 2 :label "second"}]
+              :tag-associations {["example.a" "x"] #{1}
+                                 ["example.a" "y"] #{1}
+                                 ["example.b" "z"] #{2}}}]
+    (testing "without selections every node is visible"
+      (is (= #{0 1 2} (visible-node-indices base))))
+    (testing "only the nodes of the selected groups are visible"
+      (is (= #{0 1}
+             (visible-node-indices
+              (chip-selection/with-selected-namespaces base :group-layout #{"example.a"})))))
+    (testing "the filters hide nodes of the visible groups"
+      (is (= #{0 1}
+             (visible-node-indices
+              (-> base
+                  (chip-selection/with-selected-namespaces :group-layout #{"example.a"})
+                  (chip-selection/with-selected-tag-ids :filters #{1}))))))
+    (testing "a filter does not make nodes of unselected groups visible"
+      (is (= #{}
+             (visible-node-indices
+              (-> base
+                  (chip-selection/with-selected-namespaces :group-layout #{"example.b"})
+                  (chip-selection/with-selected-tag-ids :filters #{1}))))))))
 
 (defn- visible-edges
   [edges visible-node-indices]
@@ -990,52 +1045,43 @@
   (when-let [scroll-state-atom (:source-scroll-state-atom state)]
     (reset! scroll-state-atom {:x 0 :y 0})))
 
-(defn- select-node!
+(defn- select-var!
+  "Selects the var and shows its tags and source code in the selected var tab."
   [state-atom node-index var]
   (swap! state-atom
          (fn [state]
-           (-> (if (= node-index (:selected-index state))
-                 (update state :selection-depth (fnil inc 1))
-                 (assoc state :selected-index node-index
-                        :selected-var var
-                        :selected-tag-id nil
-                        :selected-tag-ids #{}
-                        :selected-namespace nil
-                        :selected-namespaces #{}
-                        :selection-depth 1))
+           (-> state
+               (assoc :selected-index node-index
+                      :selected-var var
+                      :active-tab :selected-var)
                (update :version inc))))
   (reset-source-scroll! @state-atom))
 
-(defn- clear-selection!
+(defn- clear-var-selection!
+  "Clears the selected var. The chip selections are not affected."
   [state-atom]
   (swap! state-atom
          (fn [state]
            (if (or (:selected-index state)
-                   (:selected-var state)
-                   (seq (tag/selected-tag-ids state))
-                   (seq (namespace-filter/selected-namespaces state)))
+                   (:selected-var state))
              (-> state
                  (assoc :selected-index nil
                         :selected-var nil
-                        :selected-tag-id nil
-                        :selected-tag-ids #{}
-                        :selected-namespace nil
-                        :selected-namespaces #{}
-                        :selection-depth 0)
+                        :active-tab (if (= :selected-var (:active-tab state))
+                                      :group-layout
+                                      (:active-tab state)))
                  (update :version inc))
              state)))
   (reset-source-scroll! @state-atom))
 
-(def ^:private group-layout-button-color [0.5 0.35 0.65])
-
 (defn- current-group-layout-signature
-  "Returns the selected groups that determine the layout. The signature changes
+  "Returns the groups selected on the group layout tab. The signature changes
   when the selected namespaces or tags change, so that the layout is then
   generated for the selected groups. Without a group selection the signature
   is [:monolithic]."
   [state]
-  (let [selected-namespaces (vec (sort (namespace-filter/selected-namespaces state)))
-        selected-tag-ids (vec (sort (tag/selected-tag-ids state)))]
+  (let [selected-namespaces (vec (sort (chip-selection/namespaces state :group-layout)))
+        selected-tag-ids (vec (sort (chip-selection/tag-ids state :group-layout)))]
     (if (or (seq selected-namespaces)
             (seq selected-tag-ids))
       [:groups selected-namespaces selected-tag-ids]
@@ -1043,28 +1089,35 @@
 
 (deftest test-current-group-layout-signature
   (is (= [:groups ["example.a"] []]
-         (current-group-layout-signature {:selected-namespaces #{"example.a"}})))
+         (current-group-layout-signature
+          (chip-selection/with-selected-namespaces {} :group-layout #{"example.a"}))))
   (is (= [:groups ["example.a" "example.b"] []]
          (current-group-layout-signature
-          {:selected-namespaces #{"example.b" "example.a"}})))
+          (chip-selection/with-selected-namespaces
+            {} :group-layout #{"example.b" "example.a"}))))
   (is (= [:groups [] [3]]
-         (current-group-layout-signature {:selected-tag-id 3})))
-  (is (= [:groups [] [1 2]]
-         (current-group-layout-signature {:selected-tag-ids #{2 1}})))
-  (is (= [:groups ["example.a"] [1]]
-         (current-group-layout-signature {:selected-namespaces #{"example.a"}
-                                          :selected-tag-ids #{1}})))
-  (is (= [:monolithic] (current-group-layout-signature {})))
-  (is (= [:monolithic]
          (current-group-layout-signature
-          {:selected-index 0 :selection-depth 0}))))
+          (chip-selection/with-selected-tag-ids {} :group-layout #{3}))))
+  (is (= [:groups [] [1 2]]
+         (current-group-layout-signature
+          (chip-selection/with-selected-tag-ids {} :group-layout #{2 1}))))
+  (is (= [:groups ["example.a"] [1]]
+         (current-group-layout-signature
+          (-> {}
+              (chip-selection/with-selected-namespaces :group-layout #{"example.a"})
+              (chip-selection/with-selected-tag-ids :group-layout #{1})))))
+  (is (= [:monolithic] (current-group-layout-signature {})))
+  (testing "the filter tab does not affect the groups"
+    (is (= [:monolithic]
+           (current-group-layout-signature
+            (chip-selection/with-selected-tag-ids {} :filters #{1}))))))
 
 (defn- groups-for-state
   "Returns the group of every var. Without a group selection every var belongs
   to the same group, which makes the group layout a monolithic layout."
   [state]
-  (let [selected-namespaces (namespace-filter/selected-namespaces state)
-        selected-tag-ids (tag/selected-tag-ids state)]
+  (let [selected-namespaces (chip-selection/namespaces state :group-layout)
+        selected-tag-ids (chip-selection/tag-ids state :group-layout)]
     (cond
       (seq selected-namespaces)
       (group-layout/namespace-groups (:vars state))
@@ -1079,30 +1132,29 @@
       (vec (repeat (count (:vars state)) :monolithic)))))
 
 (deftest test-groups-for-state
-  (let [vars [["example.a" "x"] ["example.b" "y"]]]
+  (let [vars [["example.a" "x"] ["example.b" "y"]]
+        base {:vars vars
+              :tags [{:id 1 :label "one"}
+                     {:id 2 :label "two"}]
+              :tag-associations {["example.a" "x"] #{1}
+                                 ["example.b" "y"] #{2}}}]
     (testing "the vars are grouped by namespace when namespaces are selected"
       (is (= ["example.a" "example.b"]
-             (groups-for-state {:vars vars
-                                :selected-namespaces #{"example.a"}}))))
-    (testing "the vars are grouped by tag when a tag is selected"
-      (is (= [1 :ungrouped]
-             (groups-for-state {:vars vars
-                                :tag-associations {["example.a" "x"] #{1}}
-                                :tags [{:id 1 :label "one"}]
-                                :selected-tag-id 1}))))
+             (groups-for-state
+              (chip-selection/with-selected-namespaces base :group-layout #{"example.a"})))))
     (testing "the vars are grouped by the selected tags"
       (is (= [1 2]
-             (groups-for-state {:vars vars
-                                :tag-associations {["example.a" "x"] #{1}
-                                                   ["example.b" "y"] #{2}}
-                                :tags [{:id 1 :label "one"}
-                                       {:id 2 :label "two"}]
-                                :selected-tag-ids #{1 2}}))))
+             (groups-for-state
+              (chip-selection/with-selected-tag-ids base :group-layout #{1 2})))))
     (testing "all vars belong to the same group when nothing is selected"
       (is (= [:monolithic :monolithic]
-             (groups-for-state {:vars vars}))))
+             (groups-for-state base))))
     (testing "an empty graph has no groups"
-      (is (= [] (groups-for-state {:vars []}))))))
+      (is (= [] (groups-for-state {:vars []}))))
+    (testing "the filter tab does not affect the groups"
+      (is (= [:monolithic :monolithic]
+             (groups-for-state
+              (chip-selection/with-selected-tag-ids base :filters #{1})))))))
 
 (defn- interleaved-positions
   [positions]
@@ -1125,46 +1177,6 @@
 (deftest test-positions-centroid
   (is (= [2.0 3.0] (positions-centroid [[1.0 1.0] [3.0 5.0]])))
   (is (= [0.0 0.0] (positions-centroid []))))
-
-(defn- layout-node-indices
-  "Returns the indices of the nodes that belong to the selected groups. Only
-  these nodes are laid out. Without a group selection every node belongs to the
-  only group."
-  [state]
-  (if (or (seq (namespace-filter/selected-namespaces state))
-          (seq (tag/selected-tag-ids state)))
-    (vec (sort (visible-node-indices-for-filters state)))
-    (vec (range (count (:vars state))))))
-
-(deftest test-layout-node-indices
-  (let [vars [["example.a" "x"] ["example.b" "y"] ["example.a" "z"]]
-        base {:vars vars
-              :node-count 3
-              :edges []
-              :tags [{:id 1 :label "one"}
-                     {:id 2 :label "two"}]
-              :tag-associations {["example.a" "x"] #{1}
-                                 ["example.b" "y"] #{2}}}]
-    (testing "every node belongs to the layout without a group selection"
-      (is (= [0 1 2] (layout-node-indices base))))
-    (testing "only the nodes of the selected namespaces are laid out"
-      (is (= [0 2]
-             (layout-node-indices
-              (assoc base :selected-namespaces #{"example.a"})))))
-    (testing "only the nodes of the selected tags are laid out"
-      (is (= [0]
-             (layout-node-indices
-              (assoc base :selected-tag-ids #{1})))))
-    (testing "the nodes of all the selected tags are laid out"
-      (is (= [0 1]
-             (layout-node-indices
-              (assoc base :selected-tag-ids #{1 2})))))
-    (testing "the nodes of the selected tags and namespaces are laid out"
-      (is (= [0 1 2]
-             (layout-node-indices
-              (assoc base
-                     :selected-tag-ids #{1 2}
-                     :selected-namespaces #{"example.a"})))))))
 
 (defn- local-edges
   "Returns the edges between the given node indices, with the indices mapped to
@@ -1233,7 +1245,7 @@
   [state-atom signature]
   (let [state @state-atom
         node-count (count (:vars state))
-        node-indices (layout-node-indices state)
+        node-indices (group-layout-node-indices state)
         groups (groups-for-state state)
         node-groups (mapv groups node-indices)
         positions (cached-group-layout-positions
@@ -1271,7 +1283,6 @@
              (-> state
                  (assoc :positions-array positions-array
                         :group-layout-signature signature
-                        :group-layout? true
                         :settled? true
                         :simulation-running? false
                         :simulation-token (Object.))
@@ -1283,14 +1294,13 @@
                      :edges [[0 1] [1 2]]
                      :tags []
                      :tag-associations {}
-                     :selected-namespaces #{"example.a"}
                      :node-distance 10
                      :canvas-width 1000
                      :canvas-height 1000
                      :scale 1.0
                      :position-lock (Object.)
                      :simulation-token (Object.)
-                     :group-layout? true
+                     :chip-selections {:group-layout {:namespaces #{"example.a"}}}
                      :version 0})]
     (apply-group-layout! state-atom [:groups ["example.a"] []])
     (let [state @state-atom]
@@ -1305,14 +1315,13 @@
                      :edges [[0 1] [1 2]]
                      :tags []
                      :tag-associations {}
-                     :selected-namespaces #{"example.a"}
                      :node-distance 10
                      :canvas-width 1000
                      :canvas-height 1000
                      :scale 1.0
                      :position-lock (Object.)
                      :simulation-token (Object.)
-                     :group-layout? true
+                     :chip-selections {:group-layout {:namespaces #{"example.a"}}}
                      :version 0})]
     (apply-group-layout! state-atom [:groups ["example.a"] []])
     (let [positions (:positions-array @state-atom)
@@ -1346,7 +1355,6 @@
                      :scale 1.0
                      :position-lock (Object.)
                      :simulation-token (Object.)
-                     :group-layout? true
                      :version 0})]
     (apply-group-layout! state-atom
                          (current-group-layout-signature @state-atom))
@@ -1356,54 +1364,6 @@
                     (Double/isFinite (double coordinate)))
                   (:positions-array state)))
       (is (= [:monolithic] (:group-layout-signature state))))))
-
-(defn- set-group-layout!
-  [state-atom enabled?]
-  (swap! state-atom
-         (fn [state]
-           (-> state
-               (assoc :group-layout? enabled?
-                      :group-layout-signature nil)
-               (update :version inc)))))
-
-(deftest test-set-group-layout
-  (let [state-atom (dependable-atom/atom {:group-layout? false
-                                          :group-layout-signature [:tag 1]
-                                          :version 0})]
-    (set-group-layout! state-atom true)
-    (is (true? (:group-layout? @state-atom)))
-    (is (nil? (:group-layout-signature @state-atom)))))
-
-(defn- toggle-group-layout!
-  [state-atom]
-  (let [enabled? (not (:group-layout? @state-atom))]
-    (set-group-layout! state-atom enabled?)
-    (when-not enabled?
-      (restart-simulation! state-atom))))
-
-(defn- group-layout-button
-  [state-atom font]
-  (chip/node :group-layout
-             group-layout-button-color
-             (:group-layout? @state-atom)
-             (chip/text "group layout" chip/text-color font)
-             (fn [_node event]
-               (if (= :mouse-clicked (:type event))
-                 (do
-                   (toggle-group-layout! state-atom)
-                   :stop)
-                 event))))
-
-(deftest test-group-layout-button-toggles-the-group-layout
-  (let [state-atom (dependable-atom/atom {:group-layout? false
-                                          :group-layout-signature nil
-                                          :simulation-running? true
-                                          :version 0})
-        button (group-layout-button state-atom (visuals/default-font))]
-    (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
-    (is (true? (:group-layout? @state-atom)))
-    ((:mouse-event-handler button) button {:type :mouse-clicked})
-    (is (false? (:group-layout? @state-atom)))))
 
 (defn- node-index-at-event
   [state visible-node-indices event]
@@ -1432,8 +1392,8 @@
     (let [state @state-atom
           node-index (node-index-at-event state visible-node-indices event)]
       (if (some? node-index)
-        (select-node! state-atom node-index (nth (:vars state) node-index))
-        (clear-selection! state-atom))))
+        (select-var! state-atom node-index (nth (:vars state) node-index))
+        (clear-var-selection! state-atom))))
   (if (and (= :mouse-clicked (:type event))
            (not= :going-down (:handling-phase event)))
     :stop
@@ -1614,30 +1574,31 @@
                       (not= :going-down (:handling-phase event)))]
     (when clicked?
       (when-let [node-index (var-index @state-atom var)]
-        (select-node! state-atom node-index var)))
+        (select-var! state-atom node-index var)))
     (if clicked?
       :stop
       event)))
 
-(deftest test-label-selection-depth
+(deftest test-label-click-selects-the-var
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
-                                          :selection-depth 0
                                           :vars [:a :b]
                                           :version 0})]
     (is (= :stop
            (label-mouse-event-handler state-atom :a nil
                                       {:type :mouse-clicked})))
-    (is (= {:selected-index 0 :selection-depth 1}
-           (select-keys @state-atom [:selected-index :selection-depth])))
-    (label-mouse-event-handler state-atom :a nil {:type :mouse-clicked})
-    (is (= 2 (:selection-depth @state-atom)))
+    (is (= {:selected-index 0
+            :selected-var :a
+            :active-tab :selected-var}
+           (select-keys @state-atom [:selected-index :selected-var :active-tab])))
     (label-mouse-event-handler state-atom :b nil {:type :mouse-clicked})
-    (is (= {:selected-index 1 :selection-depth 1}
-           (select-keys @state-atom [:selected-index :selection-depth])))
-    (clear-selection! state-atom)
+    (is (= {:selected-index 1
+            :selected-var :b}
+           (select-keys @state-atom [:selected-index :selected-var])))
+    (clear-var-selection! state-atom)
     (is (nil? (:selected-index @state-atom)))
-    (is (= 0 (:selection-depth @state-atom)))))
+    (is (nil? (:selected-var @state-atom)))
+    (is (= :group-layout (:active-tab @state-atom)))))
 
 (defn- text [text color font]
   (visuals/static-text text
@@ -1688,7 +1649,6 @@
 (deftest test-label-text-does-not-wrap
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
-                                          :selection-depth 0
                                           :version 0})
         label-node (label-content state-atom
                                   ["example.namespace" (apply str (repeat 300 "x"))]
@@ -1716,18 +1676,18 @@
 (deftest test-label-node-renders-through-the-async-renderer-component
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
-                                          :selection-depth 0
                                           :version 0})
         label-node (create-label-node state-atom [:example :label] [1.0 1.0 1.0])]
     (is (= async-renderer/async-renderer (first label-node)))
     (is (= [:example :label]
            (:local-id (second label-node))))))
 
-(deftest test-background-click-only-clears-when-not-going-down
-  (let [state-atom (dependable-atom/atom {:selected-index 0
-                                          :selected-var [:example :label]
-                                          :selection-depth 1
-                                          :version 1})]
+(deftest test-background-click-clears-only-the-selected-var
+  (let [state-atom (dependable-atom/atom
+                    (-> {:selected-index 0
+                         :selected-var [:example :label]
+                         :version 1}
+                        (chip-selection/with-selected-tag-ids :group-layout #{1})))]
     (spring-view-mouse-event-handler state-atom nil
                                      {:type :mouse-clicked
                                       :handling-phase :going-down})
@@ -1735,12 +1695,12 @@
     (spring-view-mouse-event-handler state-atom nil
                                      {:type :mouse-clicked
                                       :handling-phase :on-target})
-    (is (nil? (:selected-index @state-atom)))))
+    (is (nil? (:selected-index @state-atom)))
+    (is (= #{1} (chip-selection/tag-ids @state-atom :group-layout)))))
 
 (deftest test-label-event-handler-is-on-text-leaf
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
-                                          :selection-depth 0
                                           :vars [[:example :label]]
                                           :version 0})
         label-node (label-content state-atom [:example :label] [1.0 1.0 1.0] [] {})
@@ -2022,9 +1982,9 @@
 (defn- graph-content
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
-                canvas-width canvas-height selected-index group-layout?
+                canvas-width canvas-height selected-index
                 vars edges tags tag-associations] :as state} @state-atom
-        visible-nodes (visible-node-indices-for-filters state)
+        visible-nodes (visible-node-indices state)
         shown-edges (visible-edges edges visible-nodes)
         ^floats positions (current-position-array state)
         {content-width :width
@@ -2058,8 +2018,7 @@
             ;; The node labels are hidden when the graph is zoomed out. The
             ;; group labels are shown instead, at the middle point of every
             ;; group. The monolithic layout has no group to label.
-            group-entries (when (and group-layout?
-                                     (empty? label-node-indices)
+            group-entries (when (and (empty? label-node-indices)
                                      (not= [:monolithic]
                                            (current-group-layout-signature state)))
                             (group-label-entries state
@@ -2225,184 +2184,27 @@
                    :stop)
                  event))))
 
-(defn- tag-list-hidden?
-  [state]
-  (boolean (:tag-list-hidden? state)))
-
-(defn- set-tag-list-hidden!
-  [state-atom hidden?]
-  (swap! state-atom
-         (fn [state]
-           (-> state
-               (assoc :tag-list-hidden? hidden?)
-               (update :version inc)))))
-
-(defn- toggle-tag-list!
-  [state-atom]
-  (set-tag-list-hidden! state-atom
-                        (not (tag-list-hidden? @state-atom))))
-
-(defn- tag-list-toggle-button
-  [state-atom font]
-  (panel-toggle-button state-atom
-                       (tag-list-hidden? @state-atom)
-                       toggle-tag-list!
-                       :open-tag-list
-                       :close-tag-list
-                       font))
-
-(defn- tag-list-view
-  [state-atom font]
-  (layouts/superimpose (when (not (tag-list-hidden? @state-atom))
-                         (tag/tag-list state-atom font))
-                       (right-aligned (tag-list-toggle-button state-atom font))))
-
-(deftest test-toggle-tag-list
-  (let [state-atom (dependable-atom/atom {:version 0})]
-    (toggle-tag-list! state-atom)
-    (is (true? (tag-list-hidden? @state-atom)))
-    (is (= 1 (:version @state-atom)))
-    (toggle-tag-list! state-atom)
-    (is (false? (tag-list-hidden? @state-atom)))
-    (is (= 2 (:version @state-atom)))))
-
-(deftest test-tag-list-toggle-button-toggles-the-list
-  (let [state-atom (dependable-atom/atom {:version 0})
-        button (tag-list-toggle-button state-atom (visuals/default-font))
-        click-event {:type :mouse-clicked
-                     :handling-phase :on-target}]
-    (is (= :stop ((:mouse-event-handler button) button click-event)))
-    (is (true? (tag-list-hidden? @state-atom)))
-    ((:mouse-event-handler button) button click-event)
-    (is (false? (tag-list-hidden? @state-atom)))))
-
-(deftest test-tag-list-view-hides-the-tags-when-closed
-  (let [view-for (fn [hidden?]
-                   (tag-list-view
-                    (dependable-atom/atom
-                     {:tags [{:id 0 :label "first"}]
-                      :tag-associations {}
-                      :selected-var ["example.a" "x"]
-                      :editing-tag-id nil
-                      :tag-list-hidden? hidden?})
-                    (visuals/default-font)))
-        local-ids (fn [view]
-                    (set (keep :local-id
-                               (filter map? (tree-seq coll? seq view)))))]
-    (testing "the open list has a close button and the tag list"
-      (let [view (view-for false)
-            local-ids (local-ids view)]
-        (is (= 2 (count (:children view))))
-        (is (contains? local-ids :close-tag-list))
-        (is (not (contains? local-ids :open-tag-list)))))
-    (testing "the hidden list has only the open button"
-      (let [view (view-for true)
-            local-ids (local-ids view)]
-        (is (= 1 (count (:children view))))
-        (is (contains? local-ids :open-tag-list))
-        (is (not (contains? local-ids :close-tag-list)))))))
-
-(defn- source-panel-hidden?
-  [state]
-  (boolean (:source-panel-hidden? state)))
-
-(defn- set-source-panel-hidden!
-  [state-atom hidden?]
-  (swap! state-atom
-         (fn [state]
-           (-> state
-               (assoc :source-panel-hidden? hidden?)
-               (update :version inc)))))
-
-(defn- toggle-source-panel!
-  [state-atom]
-  (set-source-panel-hidden! state-atom
-                            (not (source-panel-hidden? @state-atom))))
-
-(defn- source-panel-toggle-button
-  [state-atom font]
-  (panel-toggle-button state-atom
-                       (source-panel-hidden? @state-atom)
-                       toggle-source-panel!
-                       :open-source-panel
-                       :close-source-panel
-                       font))
-
-(deftest test-toggle-source-panel
-  (let [state-atom (dependable-atom/atom {:version 0})]
-    (toggle-source-panel! state-atom)
-    (is (true? (source-panel-hidden? @state-atom)))
-    (is (= 1 (:version @state-atom)))
-    (toggle-source-panel! state-atom)
-    (is (false? (source-panel-hidden? @state-atom)))
-    (is (= 2 (:version @state-atom)))))
-
-(deftest test-source-panel-toggle-button-toggles-the-source-panel
-  (let [state-atom (dependable-atom/atom {:version 0})
-        button (source-panel-toggle-button state-atom (visuals/default-font))
-        click-event {:type :mouse-clicked
-                     :handling-phase :on-target}]
-    (is (= :stop ((:mouse-event-handler button) button click-event)))
-    (is (true? (source-panel-hidden? @state-atom)))
-    ((:mouse-event-handler button) button click-event)
-    (is (false? (source-panel-hidden? @state-atom)))))
-
-(defn- source-code-view
+(defn- source-code-content
   [state-atom font]
   (let [{:keys [selected-var]} @state-atom
         source (source-code-for-var selected-var)]
-    (layouts/superimpose (fill-available-area
-                          (source-scroll-view (:source-scroll-state-atom @state-atom)
-                                              [layouts/vertically-2 {}
-                                               (if source
-                                                 (for [row (string/split source #"\n")]
-                                                   (source-text row))
-                                                 (when selected-var
-                                                   (source-text (str "No source available for "
-                                                                     (var-label selected-var)))))]))
-                         (right-aligned
-                          (source-panel-toggle-button state-atom font)))))
+    (fill-available-area
+     (source-scroll-view (:source-scroll-state-atom @state-atom)
+                         [layouts/vertically-2 {}
+                          (if source
+                            (for [row (string/split source #"\n")]
+                              (source-text row))
+                            (when selected-var
+                              (source-text (str "No source available for "
+                                                (var-label selected-var)))))]))))
 
-(defn- source-view
-  [state-atom]
-  (let [font (small-spring-graph-font)]
-    (panel-box
-     (layouts/fill :down
-                   (tag-list-view state-atom font)
-                   (source-code-view state-atom font)))))
-
-(deftest test-source-view-hides-the-source-code-when-the-source-panel-is-closed
-  (let [view-for (fn [tag-list-hidden? source-panel-hidden?]
-                   (source-view
-                    (dependable-atom/atom
-                     {:selected-var ["example.a" "x"]
-                      :tags []
-                      :tag-associations {}
-                      :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
-                      :tag-list-hidden? tag-list-hidden?
-                      :source-panel-hidden? source-panel-hidden?})))
-        local-ids (fn [view]
-                    (set (keep :local-id
-                               (filter map? (tree-seq coll? seq view)))))]
-    (testing "an open source panel has close buttons"
-      (let [local-ids (local-ids (view-for false false))]
-        (is (contains? local-ids :close-source-panel))
-        (is (contains? local-ids :close-tag-list))
-        (is (not (contains? local-ids :open-source-panel)))))
-    (testing "a closed source panel has only the open button"
-      (let [local-ids (local-ids (view-for false true))]
-        (is (contains? local-ids :open-source-panel))
-        (is (not (contains? local-ids :close-source-panel)))
-        (is (contains? local-ids :close-tag-list))
-        (is (not (contains? local-ids :open-tag-list)))))))
-
-(deftest test-source-view-has-no-prompt-without-selection
+(deftest test-source-code-content-has-no-prompt-without-selection
   (let [state-atom (dependable-atom/atom
                     {:selected-var nil
                      :tags []
                      :tag-associations {}
                      :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})})
-        source-node (source-view state-atom)
+        source-node (source-code-content state-atom (small-spring-graph-font))
         text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                            (tree-seq coll? seq source-node))]
     (is (not-any? (fn [text-node]
@@ -2410,6 +2212,12 @@
                          (string/includes? (:string text-node)
                                            "No source available")))
                   text-nodes))))
+
+(defn- selected-var-view
+  [state-atom font]
+  (layouts/fill :down
+                (tag/tag-list state-atom font)
+                (source-code-content state-atom font)))
 
 (defn- bottom-panel
   "Places the child at the given y with the given height so that the graph can
@@ -2558,7 +2366,140 @@
                {:fill-width? true
                 :fill-height? true}))
 
-(defn- filter-panel
+(def ^:private tab-button-color [0.3 0.45 0.6])
+(def ^:private clear-button-color [0.55 0.35 0.35])
+
+(def ^:private tabs
+  [{:id :group-layout :label "group layout"}
+   {:id :filters :label "filters"}
+   {:id :selected-var :label "selected var"}])
+
+(defn- available-tabs
+  "Returns the tabs that are shown. The selected var tab is shown only when a
+  var is selected."
+  [state]
+  (filterv (fn [tab]
+             (or (not= :selected-var (:id tab))
+                 (:selected-var state)))
+           tabs))
+
+(defn- active-tab
+  "Returns the tab that is shown. Falls back to the group layout tab when the
+  active tab is not available."
+  [state]
+  (if (some (fn [tab]
+              (= (:id tab) (:active-tab state)))
+            (available-tabs state))
+    (:active-tab state)
+    :group-layout))
+
+(defn- set-active-tab!
+  [state-atom tab]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc :active-tab tab)
+               (update :version inc)))))
+
+(defn- tab-button
+  [state-atom tab font]
+  (chip/node [:tab (:id tab)]
+             tab-button-color
+             (= (:id tab) (active-tab @state-atom))
+             (chip/text (:label tab) chip/text-color font)
+             (fn [_node event]
+               (if (= :mouse-clicked (:type event))
+                 (do
+                   (set-active-tab! state-atom (:id tab))
+                   :stop)
+                 event))))
+
+(defn- clear-tab-chips!
+  "Clears all chip selections of the tab."
+  [state-atom tab]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (chip-selection/clear tab)
+               (update :version inc)))))
+
+(defn- clear-tab-button
+  [state-atom font]
+  (let [tab (active-tab @state-atom)]
+    (when (not= tab :selected-var)
+      (chip/node [:clear-tab tab]
+                 clear-button-color
+                 false
+                 (chip/text "clear" chip/text-color font)
+                 (fn [_node event]
+                   (if (= :mouse-clicked (:type event))
+                     (do
+                       (clear-tab-chips! state-atom tab)
+                       :stop)
+                     event))))))
+
+(deftest test-tab-button-switches-the-tab
+  (let [state-atom (dependable-atom/atom {:active-tab :group-layout
+                                          :version 0})
+        button (tab-button state-atom {:id :filters :label "filters"} (visuals/default-font))]
+    (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
+    (is (= :filters (:active-tab @state-atom)))))
+
+(deftest test-active-tab-falls-back-when-the-selected-var-tab-disappears
+  (is (= :group-layout
+         (active-tab {:active-tab :selected-var}))))
+
+(deftest test-available-tabs
+  (is (= [:group-layout :filters]
+         (mapv :id (available-tabs {}))))
+  (is (= [:group-layout :filters :selected-var]
+         (mapv :id (available-tabs {:selected-var ["example.a" "x"]})))))
+
+(deftest test-clear-tab-button-clears-the-chips-of-the-tab
+  (let [state-atom (dependable-atom/atom
+                    (-> {:active-tab :filters
+                         :version 0}
+                        (chip-selection/with-selected-tag-ids :filters #{1})
+                        (chip-selection/with-selected-namespaces :filters #{"example.a"})))
+        button (clear-tab-button state-atom (visuals/default-font))]
+    (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
+    (is (= #{} (chip-selection/tag-ids @state-atom :filters)))
+    (is (= #{} (chip-selection/namespaces @state-atom :filters)))))
+
+(deftest test-clear-tab-button-is-not-shown-in-the-selected-var-tab
+  (is (nil? (clear-tab-button (dependable-atom/atom
+                               {:active-tab :selected-var
+                                :selected-var ["example.a" "x"]
+                                :version 0})
+                              (visuals/default-font)))))
+
+(defn- tab-content
+  [state-atom font]
+  (case (active-tab @state-atom)
+    :group-layout
+    (layouts/vertically-2 {}
+                          (tag/tag-filter-list state-atom :group-layout font)
+                          (namespace-filter/namespace-filter-list
+                           state-atom
+                           :group-layout
+                           (:namespace-colors @state-atom)
+                           font))
+
+    :filters
+    (layouts/vertically-2 {}
+                          (tag/tag-filter-list state-atom :filters font)
+                          (namespace-filter/namespace-filter-list
+                           state-atom
+                           :filters
+                           (:namespace-colors @state-atom)
+                           font))
+
+    :selected-var
+    (selected-var-view state-atom font)
+
+    nil))
+
+(defn- tabbed-panel
   [state-atom]
   (let [state @state-atom
         canvas-height (:canvas-height state)
@@ -2575,88 +2516,83 @@
                        (panel-box
                         (layouts/vertically-2 {}
                                               (layouts/superimpose
-                                               (layouts/flow (group-layout-button state-atom font))
+                                               (layouts/flow
+                                                (map (fn [tab]
+                                                       [tab-button state-atom tab font])
+                                                     (available-tabs state)))
                                                (right-aligned
-                                                (filter-panel-toggle-button state-atom font)))
-                                              (tag/tag-filter-list state-atom font)
-                                              (namespace-filter/namespace-filter-list
-                                               state-atom
-                                               (:namespace-colors state)
-                                               font)))))))))
+                                                (apply layouts/flow
+                                                       (remove nil?
+                                                               [(clear-tab-button state-atom font)
+                                                                (filter-panel-toggle-button state-atom font)]))))
+                                              (tab-content state-atom font)))))))))
 
-(deftest test-filter-panel-hides-the-lists-when-closed
-  (let [panel-for (fn [hidden?]
-                    (filter-panel
-                     (dependable-atom/atom
-                      {:canvas-height 500
-                       :canvas-width 1000
-                       :tags [{:id 0 :label "first"}]
-                       :tag-associations {}
-                       :selected-tag-ids #{}
-                       :vars [["example.a" "x"]]
-                       :namespace-colors {}
-                       :filter-panel-hidden? hidden?})))
-        local-ids (fn [panel]
-                    (set (keep :local-id
-                               (filter map? (tree-seq coll? seq panel)))))]
-    (testing "the open panel has a close button and no open button"
-      (let [local-ids (local-ids (panel-for false))]
-        (is (contains? local-ids :close-filter-panel))
-        (is (not (contains? local-ids :open-filter-panel)))
-        (is (contains? local-ids :group-layout))))
-    (testing "the hidden panel has only the open button"
-      (let [local-ids (local-ids (panel-for true))]
-        (is (contains? local-ids :open-filter-panel))
-        (is (not (contains? local-ids :close-filter-panel)))
-        (is (not (contains? local-ids :group-layout)))))))
+(defn- view-call-functions
+  "Returns the functions of the view calls in the view."
+  [view]
+  (set (keep (fn [node]
+               (when (and (vector? node)
+                          (fn? (first node)))
+                 (first node)))
+             (tree-seq coll? seq view))))
 
-(defn- source-panel
-  [state-atom]
-  (let [state @state-atom
-        canvas-height (:canvas-height state)
-        font (small-spring-graph-font)]
-    (if (and (tag-list-hidden? state)
-             (source-panel-hidden? state))
-      (bottom-right-aligned
-       (panel-box
-        (layouts/vertically-2 {}
-                              (tag-list-toggle-button state-atom font)
-                              (source-panel-toggle-button state-atom font))))
-      (bottom-aligned
-       (layouts/with-maximum-size nil (/ (:canvas-height state) 2)
-         (source-view state-atom))))))
+(defn- tab-view-calls
+  "Returns the tab maps of the tab button view calls."
+  [view]
+  (into #{}
+        (keep (fn [node]
+                (when (and (vector? node)
+                           (identical? tab-button (first node)))
+                  (:id (nth node 2))))
+              (tree-seq coll? seq view))))
 
-(deftest test-source-panel-takes-at-most-half-of-the-screen
+(deftest test-tabbed-panel-has-the-tabs-and-the-clear-button
+  (let [panel (tabbed-panel
+               (dependable-atom/atom
+                {:canvas-height 500
+                 :canvas-width 1000
+                 :tags [{:id 0 :label "first"}]
+                 :tag-associations {}
+                 :vars [["example.a" "x"]]
+                 :namespace-colors {}
+                 :active-tab :group-layout
+                 :filter-panel-hidden? false
+                 :version 0}))
+        local-ids (set (keep :local-id
+                             (filter map? (tree-seq coll? seq panel))))]
+    (is (= #{:group-layout :filters} (tab-view-calls panel)))
+    (is (contains? local-ids [:clear-tab :group-layout]))
+    (is (contains? local-ids :close-filter-panel))
+    (is (not (contains? local-ids [:clear-tab :selected-var])))))
+
+(deftest test-tabbed-panel-shows-the-selected-var-tab-only-with-a-selection
   (let [panel-for (fn [state]
-                    (source-panel
+                    (tabbed-panel
                      (dependable-atom/atom
                       (merge {:canvas-height 500
                               :canvas-width 1000
-                              :selected-var ["example.a" "x"]
                               :tags []
                               :tag-associations {}
-                              :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})}
+                              :vars [["example.a" "x"]]
+                              :namespace-colors {}
+                              :active-tab :group-layout
+                              :filter-panel-hidden? false
+                              :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                              :version 0}
                              state))))]
-    (testing "an open source panel is at most half of the screen"
-      (let [panel (panel-for {:tag-list-hidden? false
-                              :source-panel-hidden? false})
-            limited-panel (first (:children panel))]
-        (is (= 250 (:height-limit limited-panel)))))
-    (testing "a tag list without the source panel is at most half of the screen"
-      (let [panel (panel-for {:tag-list-hidden? false
-                              :source-panel-hidden? true})
-            limited-panel (first (:children panel))]
-        (is (= 250 (:height-limit limited-panel)))))
-    (testing "when both are closed only the open buttons remain"
-      (let [panel (panel-for {:tag-list-hidden? true
-                              :source-panel-hidden? true})
-            local-ids (set (keep :local-id
-                                 (filter map? (tree-seq coll? seq panel))))]
-        (is (nil? (:type panel)))
-        (is (contains? local-ids :open-tag-list))
-        (is (contains? local-ids :open-source-panel))
-        (is (not (contains? local-ids :close-tag-list)))
-        (is (not (contains? local-ids :close-source-panel)))))))
+    (is (= #{:group-layout :filters}
+           (tab-view-calls (panel-for {}))))
+    (is (= #{:group-layout :filters :selected-var}
+           (tab-view-calls (panel-for {:selected-var ["example.a" "x"]}))))
+    (testing "the selected var view is shown only in the selected var tab"
+      (let [fill-view? (fn [panel]
+                         (some (fn [node]
+                                 (and (map? node)
+                                      (= ::layouts/fill (:type node))))
+                               (tree-seq coll? seq panel)))]
+        (is (fill-view? (panel-for {:selected-var ["example.a" "x"]
+                                    :active-tab :selected-var})))
+        (is (not (fill-view? (panel-for {:selected-var ["example.a" "x"]}))))))))
 
 (defn- spring-scene
   [state-atom]
@@ -2667,19 +2603,15 @@
                      :keyboard-event-handler [spring-view-keyboard-event-handler state-atom]
                      :can-gain-focus? true
                      :mouse-event-handler [spring-view-mouse-event-handler state-atom]}]
-    ;; The graph always uses the whole window and the source panel is drawn on
+    ;; The graph always uses the whole window and the tabbed panel is drawn on
     ;; top of its lower half. The graph stays the first child so that the
-    ;; compilation paths of the graph stay the same when the source view
-    ;; appears or disappears. Otherwise every node in the graph would be
-    ;; compiled again and the rendered label images could not be reused.
+    ;; compilation paths of the graph stay the same when the panel appears or
+    ;; disappears. Otherwise every node in the graph would be compiled again
+    ;; and the rendered label images could not be reused.
     (layouts/superimpose graph-scene
-                         (cond
-                           (:selected-var state)
-                           (source-panel state-atom)
-
-                           (or (seq (:tags state))
-                               (seq (:vars state)))
-                           [filter-panel state-atom]))))
+                         (when (or (seq (:tags state))
+                                   (seq (:vars state)))
+                           [tabbed-panel state-atom]))))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
   (let [state-atom (dependable-atom/atom
@@ -2690,31 +2622,27 @@
                      :canvas-width 1000
                      :canvas-height 500
                      :selected-index nil
-                     :selection-depth 0
                      :vars []
                      :edges []
                      :selected-var nil
-                     :selected-tag-id nil
-                     :selected-tag-ids #{}
                      :tags []
                      :tag-associations {}
                      :namespace-colors {}
-                     :selected-namespace nil
-                     :selected-namespaces #{}
+                     :active-tab :group-layout
                      :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                      :scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                      :version 0})]
-    (testing "without a selected var or tags the graph is the only child"
+    (testing "without tags or vars the graph is the only child"
       (let [scene (spring-scene state-atom)]
         (is (= 1 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))))
-    (testing "without a selected var the tags are shown at the bottom"
+    (testing "the tabs are shown at the bottom when there are tags"
       (swap! state-atom assoc :tags [{:id 0 :label "first"}])
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= filter-panel (first (second (:children scene)))))))
-    (testing "without a selected var the namespaces are shown at the bottom"
+        (is (= tabbed-panel (first (second (:children scene)))))))
+    (testing "the tabs are shown when there are vars"
       (swap! state-atom assoc
              :tags []
              :vars [["example.a" "x"]]
@@ -2722,15 +2650,13 @@
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= filter-panel (first (second (:children scene)))))))
+        (is (= tabbed-panel (first (second (:children scene)))))))
     (testing "with a selected var the graph is still the first child"
-      (swap! state-atom assoc :tags [] :selected-var ["example" "a"])
-      (let [scene (spring-scene state-atom)
-            panel-node (second (:children scene))]
+      (swap! state-atom assoc :selected-var ["example" "a"])
+      (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (map? panel-node))
-        (is (= 250 (:height-limit (first (:children panel-node)))))))))
+        (is (= tabbed-panel (first (second (:children scene)))))))))
 
 (defn spring-view [dependency-graph]
   (state/load-state!)
@@ -2762,15 +2688,12 @@
                             :meta-down? false
                             :selected-index nil
                             :selected-var nil
-                            :selection-depth 0
-                            :group-layout? false
+                            :active-tab :group-layout
+                            :chip-selections {:group-layout {}
+                                              :filters {}}
                             :group-layout-signature nil
                             :simulation-token (Object.)
-                            :selected-namespace nil
-                            :selected-namespaces #{}
                             :filter-panel-hidden? false
-                            :tag-list-hidden? false
-                            :source-panel-hidden? false
                             :tag-list-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                             :scroll-state-atom (dependable-atom/atom
                                                 (centered-scroll initial-viewport-width initial-canvas-height
@@ -2826,15 +2749,13 @@
           (when-not settled?
             (animation/time!)
             (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
-          (when (:group-layout? @state-atom)
-            (let [state @state-atom
-                  signature (current-group-layout-signature state)]
-              ;; Generate the layout from scratch whenever the selection that
-              ;; determines the grouping changes. Without a group selection
-              ;; the signature is [:monolithic] and this generates the
-              ;; regular monolithic layout.
-              (when (not= signature (:group-layout-signature state))
-                (apply-group-layout! state-atom signature))))
+          (let [state @state-atom
+                signature (current-group-layout-signature state)]
+            ;; Generate the layout whenever the groups selected on the group
+            ;; layout tab change. Without a group selection the signature is
+            ;; [:monolithic] and this generates the regular monolithic layout.
+            (when (not= signature (:group-layout-signature state))
+              (apply-group-layout! state-atom signature)))
           (spring-scene state-atom)))
       {::state-atom state-atom})))
 
