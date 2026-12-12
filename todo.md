@@ -1,0 +1,2 @@
+- split "selected var" tab into "source" and "tags" tabs that are visible when a var is selected.
+- add "cart" tab that shows the cart contents like they are now shown at the top of the window.
