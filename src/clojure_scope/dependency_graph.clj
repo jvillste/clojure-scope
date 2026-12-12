@@ -32,6 +32,16 @@
    (java.awt.geom Ellipse2D$Double Path2D$Double)
    (java.lang.foreign Arena MemorySegment ValueLayout)))
 
+(def ^:private default-font-size 40)
+(def ^:private minimum-font-size 10)
+(def ^:private maximum-font-size 120)
+(def ^:private font-size-step 2)
+
+(def ^:private font-size-atom (atom default-font-size))
+(def ^:private fonts-by-size-atom (atom {}))
+
+(def panel-background-color [0.0 0.0 0.0 0.75])
+
 (defn dependency-chain-depth
   "returns the length of the longest dependency path starting from the given var"
   [dependency-graph var]
@@ -197,13 +207,6 @@
                                               (->> (:var-definitions analysis)
                                                    (map clojure-scope/var-definition-to-var)))))
 
-(def ^:private default-font-size 40)
-(def ^:private minimum-font-size 10)
-(def ^:private maximum-font-size 120)
-(def ^:private font-size-step 2)
-
-(def ^:private font-size-atom (atom default-font-size))
-(def ^:private fonts-by-size-atom (atom {}))
 
 (defn- create-font
   "Returns the font of the graph text in the given size. Falls back to a
@@ -1758,7 +1761,7 @@
   (let [{:keys [selected-var]} @state-atom
         source (source-code-for-var selected-var)]
     (layouts/box 10
-                 (visuals/rectangle-2 :fill-color [0.0 0.0 0.0 0.55]
+                 (visuals/rectangle-2 :fill-color panel-background-color
                                       :corner-arc-radius 20)
                  (layouts/fill :down
                                (tag/tag-list state-atom (small-spring-graph-font))
@@ -1862,14 +1865,18 @@
     (bottom-panel (- canvas-height panel-height)
                   panel-height
                   (bottom-aligned
-                   (layouts/with-margin 10
-                     (layouts/vertically-2 {}
-                                           (layouts/flow (group-layout-button state-atom (small-spring-graph-font)))
-                                           (tag/tag-filter-list state-atom (small-spring-graph-font))
-                                           (namespace-filter/namespace-filter-list
-                                            state-atom
-                                            (:namespace-colors state)
-                                            (small-spring-graph-font))))))))
+                   (layouts/box 10
+                                (visuals/rectangle-2 :fill-color panel-background-color
+                                                     :corner-arc-radius 20)
+                                (layouts/vertically-2 {}
+                                                      (layouts/flow (group-layout-button state-atom (small-spring-graph-font)))
+                                                      (tag/tag-filter-list state-atom (small-spring-graph-font))
+                                                      (namespace-filter/namespace-filter-list
+                                                       state-atom
+                                                       (:namespace-colors state)
+                                                       (small-spring-graph-font)))
+                                {:fill-width? true
+                                 :fill-height? true})))))
 
 (defn- spring-scene
   [state-atom]
