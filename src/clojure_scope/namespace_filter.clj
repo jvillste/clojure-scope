@@ -90,14 +90,24 @@
                                      :selection-depth])))))
 
 (defn- select-namespace!
-  "Selects only the given namespace, or deselects it when it is selected
-  already."
+  "Selects only the given namespace and deselects all the other namespaces and
+  the tags. A selected namespace is deselected instead."
   [state-atom namespace]
   (if (contains? (selected-namespaces @state-atom) namespace)
     (update-selected-namespaces! state-atom
                                  (fn [namespaces]
                                    (disj namespaces namespace)))
-    (update-selected-namespaces! state-atom (constantly #{namespace}))))
+    (swap! state-atom
+           (fn [state]
+             (-> state
+                 (assoc :selected-index nil
+                        :selected-var nil
+                        :selection-depth 0
+                        :selected-namespaces #{namespace}
+                        :selected-namespace namespace
+                        :selected-tag-id nil
+                        :selected-tag-ids #{})
+                 (update :version inc))))))
 
 (defn- toggle-namespace-filter!
   "Adds the namespace to the filter selection or removes it when it is already
@@ -169,21 +179,27 @@
                                                  ["example.b" "y"]]
                                           :selected-index 1
                                           :selected-var ["example.a" "x"]
+                                          :selected-tag-id 2
+                                          :selected-tag-ids #{2}
                                           :selection-depth 1
                                           :version 0})
         event {:type :mouse-clicked
                :handling-phase :on-target}]
-    (testing "a plain click selects only the namespace"
+    (testing "a plain click selects only the namespace and deselects the tags"
       (is (= :stop
              (namespace-chip-mouse-event-handler state-atom "example.a" nil event)))
       (is (= "example.a" (:selected-namespace @state-atom)))
       (is (= #{"example.a"} (selected-namespaces @state-atom)))
-      (is (nil? (:selected-var @state-atom))))
+      (is (nil? (:selected-var @state-atom)))
+      (is (= #{} (:selected-tag-ids @state-atom)))
+      (is (nil? (:selected-tag-id @state-atom))))
     (testing "a command click adds the namespace to the filter"
+      (swap! state-atom assoc :selected-tag-id 2 :selected-tag-ids #{2})
       (namespace-chip-mouse-event-handler state-atom "example.b" nil
                                           (assoc event :meta true))
       (is (= #{"example.a" "example.b"} (selected-namespaces @state-atom)))
-      (is (nil? (:selected-namespace @state-atom))))
+      (is (nil? (:selected-namespace @state-atom)))
+      (is (= #{2} (:selected-tag-ids @state-atom))))
     (testing "a shift command click toggles all namespaces"
       (namespace-chip-mouse-event-handler state-atom "example.a" nil
                                           (assoc event :meta true :shift true))

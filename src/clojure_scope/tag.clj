@@ -521,20 +521,32 @@
                  (update :version inc))))))
 
 (defn- select-tag!
-  "Selects only the given tag, or deselects it when it is selected already.
-  Clears the selected var."
+  "Selects only the given tag and deselects all the other tags and the
+  namespaces. A selected tag is deselected instead. Clears the selected var."
   [state-atom tag-id]
   (if (contains? (selected-tag-ids @state-atom) tag-id)
     (update-selected-tag-ids! state-atom
                               (fn [tag-ids]
                                 (disj tag-ids tag-id)))
-    (update-selected-tag-ids! state-atom (constantly #{tag-id}))))
+    (swap! state-atom
+           (fn [state]
+             (-> state
+                 (assoc :selected-index nil
+                        :selected-var nil
+                        :selection-depth 0
+                        :selected-tag-ids #{tag-id}
+                        :selected-tag-id tag-id
+                        :selected-namespace nil
+                        :selected-namespaces #{})
+                 (update :version inc))))))
 
 (deftest test-select-tag
   (let [state-atom (dependable-atom/atom {:selected-index 2
                                           :selected-var ["example" "var"]
                                           :selected-tag-id nil
                                           :selected-tag-ids #{}
+                                          :selected-namespace "example.a"
+                                          :selected-namespaces #{"example.a"}
                                           :selection-depth 1
                                           :version 0})]
     (select-tag! state-atom 4)
@@ -542,11 +554,15 @@
             :selected-var nil
             :selected-tag-id 4
             :selected-tag-ids #{4}
+            :selected-namespace nil
+            :selected-namespaces #{}
             :selection-depth 0}
            (select-keys @state-atom [:selected-index
                                      :selected-var
                                      :selected-tag-id
                                      :selected-tag-ids
+                                     :selected-namespace
+                                     :selected-namespaces
                                      :selection-depth])))
     (testing "a selected tag is deselected"
       (select-tag! state-atom 4)
@@ -796,6 +812,7 @@
 
 (deftest test-command-click-graph-chip-adds-the-tag-to-the-filter
   (let [state-atom (dependable-atom/atom {:selected-tag-ids #{1}
+                                          :selected-namespaces #{"example.a"}
                                           :version 0})]
     (is (= :stop
            (graph-chip-mouse-event-handler state-atom
@@ -805,6 +822,7 @@
                                             :meta true
                                             :handling-phase :on-target})))
     (is (= #{1 2} (selected-tag-ids @state-atom)))
+    (is (= #{"example.a"} (:selected-namespaces @state-atom)))
     (is (= :stop
            (graph-chip-mouse-event-handler state-atom
                                            {:id 1 :label "tag"}
