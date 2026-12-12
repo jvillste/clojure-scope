@@ -412,7 +412,7 @@
 
 (declare clear-var-selection! apply-group-layout!
          current-group-layout-signature drag-event-handler
-         cart-tab-content)
+         cart-tab-content toggle-filter-panel!)
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
   (cond
@@ -431,6 +431,18 @@
       (apply-group-layout! state-atom
                            (current-group-layout-signature @state-atom))
       event)
+
+    (and (= :key-pressed (:type event))
+         (= :c (:key event))
+         (not= :descent (:phase event))
+         (not (:is-auto-repeat event))
+         (not (:handled? event))
+         (not (:meta? event))
+         (not (:control? event))
+         (not (:alt? event)))
+    (do
+      (toggle-filter-panel! state-atom)
+      :stop-propagation)
 
     (and (= :key-pressed (:type event))
          (or (:meta? event) (:control? event))
@@ -511,6 +523,45 @@
     (is (nil? (:selected-var @state-atom)))
     (is (= #{1 2} (chip-selection/tag-ids @state-atom :group-layout)))
     (is (= #{"example.a"} (chip-selection/namespaces @state-atom :filters)))))
+
+(deftest test-c-key-toggles-the-panel
+  (let [state-atom (dependable-atom/atom {:filter-panel-hidden? false
+                                          :version 0})
+        c-key {:type :key-pressed
+               :key :c
+               :phase :ascent}]
+    (is (= :stop-propagation
+           (spring-view-keyboard-event-handler state-atom nil c-key)))
+    (is (true? (:filter-panel-hidden? @state-atom)))
+    (is (= :stop-propagation
+           (spring-view-keyboard-event-handler state-atom nil c-key)))
+    (is (false? (:filter-panel-hidden? @state-atom)))))
+
+(deftest test-c-key-does-not-toggle-the-panel-during-the-descent
+  (let [state-atom (dependable-atom/atom {:filter-panel-hidden? false
+                                          :version 0})]
+    (is (= {:type :key-pressed
+            :key :c
+            :phase :descent}
+           (spring-view-keyboard-event-handler state-atom
+                                               nil
+                                               {:type :key-pressed
+                                                :key :c
+                                                :phase :descent})))
+    (is (false? (:filter-panel-hidden? @state-atom)))))
+
+(deftest test-c-key-with-a-command-key-does-not-toggle-the-panel
+  (let [state-atom (dependable-atom/atom {:filter-panel-hidden? false
+                                          :version 0})]
+    (is (= {:type :key-pressed
+            :key :c
+            :meta? true}
+           (spring-view-keyboard-event-handler state-atom
+                                               nil
+                                               {:type :key-pressed
+                                                :key :c
+                                                :meta? true})))
+    (is (false? (:filter-panel-hidden? @state-atom)))))
 
 (deftest test-command-plus-and-minus-change-the-font-size
   (let [previous-font-size @font-size-atom
@@ -642,7 +693,7 @@
 
 (def ^:private label-zoom-threshold
   "The zoom level above which the node labels are shown."
-  30.0)
+  10.0)
 
 (defn- labelled-node-indices
   "Returns the node indices that show a label. The labels are shown when the
