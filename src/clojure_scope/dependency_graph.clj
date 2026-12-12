@@ -1715,33 +1715,32 @@
 
 (defn- source-scroll-view
   [scroll-state-atom content]
-  (fill-available-area
-   (assoc (visuals/clip (layouts/transpose (:x @scroll-state-atom)
-                                           (:y @scroll-state-atom)
-                                           content))
-          :mouse-event-handler
-          (fn [node event]
-            (if (and (= :mouse-wheel-rotated (:type event))
-                     (or (= :going-down (:handling-phase event))
-                         (= :on-target (:handling-phase event))))
-              (do
-                (let [content (source-content-node node)
-                      viewport-width (double (or (:width node) 0))
-                      viewport-height (double (or (:height node) 0))
-                      content-width (double (or (:width content) viewport-width))
-                      content-height (double (or (:height content) viewport-height))
-                      amount (* 10 (or (:precise-wheel-rotation event) 0))
-                      scroll (if (:horizontal? event)
-                               (update @scroll-state-atom :x - amount)
-                               (update @scroll-state-atom :y - amount))]
-                  (reset! scroll-state-atom
-                          (clamp-source-scroll scroll
-                                               viewport-width
-                                               viewport-height
-                                               content-width
-                                               content-height)))
-                :stop)
-              event)))))
+  (assoc (visuals/clip (layouts/transpose (:x @scroll-state-atom)
+                                          (:y @scroll-state-atom)
+                                          content))
+         :mouse-event-handler
+         (fn [node event]
+           (if (and (= :mouse-wheel-rotated (:type event))
+                    (or (= :going-down (:handling-phase event))
+                        (= :on-target (:handling-phase event))))
+             (do
+               (let [content (source-content-node node)
+                     viewport-width (double (or (:width node) 0))
+                     viewport-height (double (or (:height node) 0))
+                     content-width (double (or (:width content) viewport-width))
+                     content-height (double (or (:height content) viewport-height))
+                     amount (* 10 (or (:precise-wheel-rotation event) 0))
+                     scroll (if (:horizontal? event)
+                              (update @scroll-state-atom :x - amount)
+                              (update @scroll-state-atom :y - amount))]
+                 (reset! scroll-state-atom
+                         (clamp-source-scroll scroll
+                                              viewport-width
+                                              viewport-height
+                                              content-width
+                                              content-height)))
+               :stop)
+             event))))
 
 (defn- source-text
   [row]
@@ -1801,25 +1800,10 @@
                        font))
 
 (defn- tag-list-view
-  ([state-atom font]
-   (tag-list-view state-atom font nil))
-  ([state-atom font maximum-height]
-   (if (tag-list-hidden? @state-atom)
-     (right-aligned (tag-list-toggle-button state-atom font))
-     (let [state @state-atom
-           scroll-state-atom (:tag-list-scroll-state-atom state)
-           tag-list (if (and maximum-height scroll-state-atom)
-                      (layouts/with-maximum-size
-                        nil
-                        maximum-height
-                        (visuals/clip
-                         [ui/scroll-pane
-                          (tag/tag-list state-atom font)
-                          scroll-state-atom]))
-                      (tag/tag-list state-atom font))]
-       (layouts/superimpose
-        tag-list
-        (right-aligned (tag-list-toggle-button state-atom font)))))))
+  [state-atom font]
+  (layouts/superimpose (when (not (tag-list-hidden? @state-atom))
+                         (tag/tag-list state-atom font))
+                       (right-aligned (tag-list-toggle-button state-atom font))))
 
 (deftest test-toggle-tag-list
   (let [state-atom (dependable-atom/atom {:version 0})]
@@ -1927,35 +1911,25 @@
   [state-atom font]
   (let [{:keys [selected-var]} @state-atom
         source (source-code-for-var selected-var)]
-    (layouts/superimpose
-     (fill-available-area
-      (source-scroll-view
-       (:source-scroll-state-atom @state-atom)
-       [layouts/vertically-2 {}
-        (if source
-          (for [row (string/split source #"\n")]
-            (source-text row))
-          (when selected-var
-            (source-text (str "No source available for "
-                              (var-label selected-var)))))]))
-     (right-aligned
-      (source-panel-toggle-button state-atom font)))))
+    (layouts/superimpose (fill-available-area
+                          (source-scroll-view (:source-scroll-state-atom @state-atom)
+                                              [layouts/vertically-2 {}
+                                               (if source
+                                                 (for [row (string/split source #"\n")]
+                                                   (source-text row))
+                                                 (when selected-var
+                                                   (source-text (str "No source available for "
+                                                                     (var-label selected-var)))))]))
+                         (right-aligned
+                          (source-panel-toggle-button state-atom font)))))
 
 (defn- source-view
   [state-atom]
-  (let [state @state-atom
-        font (small-spring-graph-font)
-        maximum-tag-list-height (when-let [canvas-height (:canvas-height state)]
-                                  (quot canvas-height 4))]
+  (let [font (small-spring-graph-font)]
     (panel-box
-     (if (source-panel-hidden? state)
-       (layouts/vertically-2 {}
-                             (tag-list-view state-atom font maximum-tag-list-height)
-                             (right-aligned
-                              (source-panel-toggle-button state-atom font)))
-       (layouts/fill :down
-                     (tag-list-view state-atom font maximum-tag-list-height)
-                     (source-code-view state-atom font))))))
+     (layouts/fill :down
+                   (tag-list-view state-atom font)
+                   (source-code-view state-atom font)))))
 
 (deftest test-source-view-hides-the-source-code-when-the-source-panel-is-closed
   (let [view-for (fn [tag-list-hidden? source-panel-hidden?]
@@ -2208,11 +2182,9 @@
         (layouts/vertically-2 {}
                               (tag-list-toggle-button state-atom font)
                               (source-panel-toggle-button state-atom font))))
-      (let [panel-height (quot canvas-height 2)]
-        (bottom-panel (- canvas-height panel-height)
-                      panel-height
-                      (bottom-aligned
-                       (source-view state-atom)))))))
+      (bottom-aligned
+       (layouts/with-maximum-size nil (/ (:canvas-height state) 2)
+         (source-view state-atom))))))
 
 (deftest test-source-panel-takes-at-most-half-of-the-screen
   (let [panel-for (fn [state]
@@ -2261,7 +2233,7 @@
     (layouts/superimpose graph-scene
                          (cond
                            (:selected-var state)
-                           [source-panel state-atom]
+                           (source-panel state-atom)
 
                            (or (seq (:tags state))
                                (seq (:vars state)))
@@ -2313,7 +2285,8 @@
       (swap! state-atom assoc :tags [] :selected-var ["example" "a"])
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
-        (is (= :spring-view (:type (first (:children scene)))))))))
+        (is (= :spring-view (:type (first (:children scene)))))
+        (is (= ::bottom-panel (:type (second (:children scene)))))))))
 
 (defn spring-view [dependency-graph]
   (state/load-state!)
