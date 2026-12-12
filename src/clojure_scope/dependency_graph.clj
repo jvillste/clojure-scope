@@ -2783,7 +2783,8 @@
                                                        [tab-button state-atom tab font])
                                                      (available-tabs state)))
                                                (right-aligned
-                                                (apply layouts/flow
+                                                (apply layouts/horizontally-2
+                                                       {}
                                                        (remove nil?
                                                                [(clear-tab-button state-atom font)
                                                                 (filter-panel-toggle-button state-atom font)]))))
@@ -2933,6 +2934,39 @@
   (is (nil? (chart-panel (dependable-atom/atom {:cart []
                                                 :canvas-height 500
                                                 :version 0})))))
+
+(deftest test-tabbed-panel-places-the-tabs-left-and-the-buttons-right
+  (with-bindings (application/create-event-handling-state)
+    (let [panel (tabbed-panel
+                 (dependable-atom/atom
+                  {:canvas-height 700
+                   :canvas-width 1000
+                   :tags [{:id 0 :label "first"}]
+                   :tag-associations {}
+                   :vars [["example.a" "x"]]
+                   :namespace-colors {}
+                   :active-tab :group-layout
+                   :filter-panel-hidden? false
+                   :version 0}))
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls panel)
+                    1000 700)
+          nodes-by-local-id (into {}
+                                  (keep (fn [node]
+                                          (when (:local-id node)
+                                            [(:local-id node) node])))
+                                  (scene-graph/flatten laid-out))
+          x-of (fn [local-id]
+                 (:x (get nodes-by-local-id local-id)))]
+      (testing "both tabs are visible and in order"
+        (is (some? (x-of [:tab :group-layout])))
+        (is (some? (x-of [:tab :filters])))
+        (is (< (x-of [:tab :group-layout])
+               (x-of [:tab :filters]))))
+      (testing "the clear and close buttons are on the right edge"
+        (is (> (x-of [:clear-tab :group-layout]) 700))
+        (is (> (x-of :close-filter-panel)
+               (x-of [:clear-tab :group-layout])))))))
 
 (defn- spring-scene
   [state-atom]
