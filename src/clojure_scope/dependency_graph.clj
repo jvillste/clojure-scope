@@ -682,6 +682,8 @@
 (def ^:private node-color (Color. 80 150 255))
 (def ^:private selected-node-color (Color. 255 210 80))
 (def ^:private selected-label-color [1.0 0.82 0.3])
+(def ^:private cart-node-color (Color. 255 255 255))
+(def ^:private cart-label-color [1.0 1.0 1.0])
 
 (defn- element-count
   [node-count]
@@ -1062,6 +1064,51 @@
   (is (= 1 (var-index {:vars [:a :b :c]} :b)))
   (is (nil? (var-index {:vars [:a :b :c]} :d)))
   (is (nil? (var-index {} :a))))
+
+(defn- cart-node-indices
+  "Returns the node indices of the vars in the cart."
+  [state]
+  (into #{}
+        (keep (fn [var]
+                (var-index state var)))
+        (:cart state)))
+
+(deftest test-cart-node-indices
+  (is (= #{1} (cart-node-indices {:vars [:a :b :c]
+                                  :cart [:b]})))
+  (is (= #{0 2} (cart-node-indices {:vars [:a :b :c]
+                                    :cart [:a :c :missing]})))
+  (is (= #{} (cart-node-indices {:vars [:a :b :c]}))))
+
+(defn- node-label-color
+  "Returns the color of the label of the node."
+  [state node-index]
+  (let [var (nth (:vars state) node-index)]
+    (cond
+      (= node-index (:selected-index state))
+      selected-label-color
+
+      (contains? (set (:cart state)) var)
+      cart-label-color
+
+      :else
+      (get (:namespace-colors state)
+           (var-namespace var)
+           [1.0 1.0 1.0]))))
+
+(deftest test-node-label-color
+  (let [state {:vars [["example.a" "x"] ["example.b" "y"]]
+               :cart [["example.b" "y"]]
+               :selected-index 0
+               :namespace-colors {"example.a" [0.1 0.2 0.3]
+                                  "example.b" [0.4 0.5 0.6]}}]
+    (testing "the selected var is highlighted"
+      (is (= selected-label-color (node-label-color state 0))))
+    (testing "the vars in the cart are highlighted with white"
+      (is (= cart-label-color (node-label-color state 1))))
+    (testing "the other vars use the namespace color"
+      (is (= [0.4 0.5 0.6]
+             (node-label-color (dissoc state :cart) 1))))))
 
 (defn- with-cart
   "Returns the state with the given cart and active var. The selected var tab
@@ -1769,7 +1816,7 @@
   [state-atom ^floats positions visible-node-indices visible-edges
    graphics width height _version zoom]
   (let [{:keys [node-count selected-index canvas-width canvas-height
-                dragging? drag-start drag-current]} @state-atom]
+                dragging? drag-start drag-current] :as state} @state-atom]
     (when (pos? (long node-count))
       (let [{:keys [scale translate-x translate-y]}
             (graph-content-transform canvas-width canvas-height
@@ -1802,6 +1849,14 @@
                       y (screen-y (aget positions (int (inc (* 2 node-index)))))]
                   (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
                   (.fill graphics node-shape)))
+              (.setColor graphics cart-node-color)
+              (doseq [node-index (cart-node-indices state)]
+                (when (and (contains? visible-node-indices node-index)
+                           (< (long node-index) (long node-count)))
+                  (let [x (screen-x (aget positions (int (* 2 node-index))))
+                        y (screen-y (aget positions (int (inc (* 2 node-index)))))]
+                    (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
+                    (.fill graphics node-shape))))
               (when (and selected-index
                          (contains? visible-node-indices selected-index)
                          (< (long selected-index) (long node-count)))
@@ -2392,11 +2447,7 @@
                                          :node [create-label-node
                                                 state-atom
                                                 (nth vars node-index)
-                                                (if (= node-index selected-index)
-                                                  selected-label-color
-                                                  (get (:namespace-colors state)
-                                                       (var-namespace (nth vars node-index))
-                                                       [1.0 1.0 1.0]))
+                                                (node-label-color state node-index)
                                                 tags
                                                 tag-colors-by-id
                                                 (get tag-associations (nth vars node-index) #{})]})
