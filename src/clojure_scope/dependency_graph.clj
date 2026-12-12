@@ -1149,20 +1149,69 @@
   (is (= [[0 1]] (local-edges [[0 2] [2 1] [3 3]] [2 1])))
   (is (= [] (local-edges [[0 1]] []))))
 
+(def ^:private group-layout-cache-atom (atom {}))
+
+(defn- cached-group-layout-positions
+  "Returns the layout of the given nodes in their groups. The layout is
+  generated only once for each set of groups, so that laying out the same
+  groups again gives the same layout."
+  [cache-key node-count edges groups node-distance]
+  (or (get @group-layout-cache-atom cache-key)
+      (let [positions (group-layout/group-layout-positions node-count
+                                                           edges
+                                                           groups
+                                                           node-distance)]
+        (swap! group-layout-cache-atom assoc cache-key positions)
+        positions)))
+
+(deftest test-cached-group-layout-positions
+  (let [cache-key [:cached-group-layout-test]
+        node-count 3
+        edges [[0 1]]
+        groups [:first :first :second]
+        node-distance 10
+        positions (cached-group-layout-positions cache-key
+                                                 node-count
+                                                 edges
+                                                 groups
+                                                 node-distance)]
+    (is (= 3 (count positions)))
+    (testing "the same groups get the same layout"
+      (is (identical? positions
+                      (cached-group-layout-positions cache-key
+                                                     node-count
+                                                     edges
+                                                     groups
+                                                     node-distance))))
+    (testing "other groups get their own layout"
+      (is (not (identical? positions
+                           (cached-group-layout-positions [:other-cache-key]
+                                                          node-count
+                                                          edges
+                                                          groups
+                                                          node-distance)))))))
+
 (defn- apply-group-layout!
-  "Lays the groups selected for the layout out from scratch and stores the
-  result as the settled positions. Only the nodes of the selected groups are
-  laid out. Without a group selection every node is in the same group, which
-  produces the regular monolithic layout. Cancels a running simulation."
+  "Lays the groups selected for the layout out and stores the result as the
+  settled positions. Only the nodes of the selected groups are laid out.
+  Without a group selection every node is in the same group, which produces
+  the regular monolithic layout. The layout of a set of groups is generated
+  only once and reused after that. Cancels a running simulation."
   [state-atom signature]
   (let [state @state-atom
         node-count (count (:vars state))
         node-indices (layout-node-indices state)
         groups (groups-for-state state)
-        positions (group-layout/group-layout-positions
+        node-groups (mapv groups node-indices)
+        positions (cached-group-layout-positions
+                   [signature
+                    (:node-distance state)
+                    node-indices
+                    node-groups
+                    (hash (:edges state))]
                    (count node-indices)
                    (local-edges (:edges state) node-indices)
-                   (mapv groups node-indices)
+                   node-groups
                    (:node-distance state))
         [centroid-x centroid-y] (positions-centroid positions)
         positions-by-node-index (zipmap node-indices positions)
