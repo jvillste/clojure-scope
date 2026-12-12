@@ -411,7 +411,7 @@
                        (arrow-head-coordinates from to))]})
 
 (declare clear-var-selection! apply-group-layout!
-         current-group-layout-signature)
+         current-group-layout-signature drag-event-handler)
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
   (cond
@@ -591,40 +591,43 @@
          1.0e-9)))
 
 (defn spring-view-mouse-event-handler [state-atom _node event]
-  (cond
-    (and (= :mouse-clicked (:type event))
-         (not= :going-down (:handling-phase event)))
-    (do
-      (clear-var-selection! state-atom)
-      :stop)
+  (if (contains? #{:mouse-pressed :mouse-moved :mouse-released}
+                 (:type event))
+    (drag-event-handler state-atom event)
+    (cond
+      (and (= :mouse-clicked (:type event))
+           (not= :going-down (:handling-phase event)))
+      (do
+        (clear-var-selection! state-atom)
+        :stop)
 
-    (and (= :mouse-wheel-rotated
-            (:type event))
-         (:meta-down? @state-atom)
-         (or (= :going-down
-                (:handling-phase event))
-             (= :on-target
-                (:handling-phase event))))
-    (let [{:keys [scale node-count canvas-width canvas-height
-                  scroll-state-atom] :as state} @state-atom
-          positions (current-position-array state)
-          scroll @scroll-state-atom
-          zoom-multiplier (wheel-zoom-multiplier event)
-          [new-scale new-scroll-x new-scroll-y]
-          (anchored-zoom scale zoom-multiplier (:x event) (:y event)
-                         (:x scroll) (:y scroll)
-                         canvas-width canvas-height positions node-count)]
-      (swap! scroll-state-atom assoc :x new-scroll-x :y new-scroll-y)
+      (and (= :mouse-wheel-rotated
+              (:type event))
+           (:meta-down? @state-atom)
+           (or (= :going-down
+                  (:handling-phase event))
+               (= :on-target
+                  (:handling-phase event))))
+      (let [{:keys [scale node-count canvas-width canvas-height
+                    scroll-state-atom] :as state} @state-atom
+            positions (current-position-array state)
+            scroll @scroll-state-atom
+            zoom-multiplier (wheel-zoom-multiplier event)
+            [new-scale new-scroll-x new-scroll-y]
+            (anchored-zoom scale zoom-multiplier (:x event) (:y event)
+                           (:x scroll) (:y scroll)
+                           canvas-width canvas-height positions node-count)]
+        (swap! scroll-state-atom assoc :x new-scroll-x :y new-scroll-y)
       ;; Bump the version even when the zoom is already clamped, so the view
       ;; is rebuilt instead of leaving a stale frame on screen.
-      (swap! state-atom (fn [state]
-                          (-> state
-                              (assoc :scale new-scale)
-                              (update :version inc))))
-      :stop)
+        (swap! state-atom (fn [state]
+                            (-> state
+                                (assoc :scale new-scale)
+                                (update :version inc))))
+        :stop)
 
-    :else
-    event))
+      :else
+      event)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Native spring animation
@@ -1537,6 +1540,9 @@
   (when (and (number? (:local-x event))
              (number? (:local-y event)))
     (let [positions (current-position-array state)
+          scroll @(:scroll-state-atom state)
+          local-x (- (double (:local-x event)) (double (or (:x scroll) 0)))
+          local-y (- (double (:local-y event)) (double (or (:y scroll) 0)))
           {:keys [scale translate-x translate-y]}
           (graph-content-transform (:canvas-width state) (:canvas-height state)
                                    positions (:node-count state) (:scale state))
@@ -1546,8 +1552,8 @@
                          (* (double (aget positions (int (* 2 node-index)))) scale))
                     y (- (double translate-y)
                          (* (double (aget positions (int (inc (* 2 node-index))))) scale))]
-                (when (<= (Math/hypot (- (double (:local-x event)) x)
-                                      (- (double (:local-y event)) y))
+                (when (<= (Math/hypot (- local-x x)
+                                      (- local-y y))
                           hit-radius)
                   node-index)))
             visible-node-indices))))
@@ -1608,54 +1614,80 @@
               (drag-rectangle [(dec first-x) (inc first-y)]
                               [(inc first-x) (dec first-y)])))))))
 
-(defn- graph-mouse-event-handler
-  [state-atom visible-node-indices _node event]
-  (let [clicked? (and (= :mouse-clicked (:type event))
-                      (not= :going-down (:handling-phase event)))
-        local-point (when (and (number? (:local-x event))
-                               (number? (:local-y event)))
-                      [(:local-x event) (:local-y event)])
-        state @state-atom]
+(defn- panel-under-mouse?
+  "Returns true when the mouse is over a node that is drawn on top of the
+  graph, such as the tabbed panel or the chart."
+  [event]
+  (boolean (some (fn [node]
+                   (pos? (long (or (:global-z node) 0))))
+                 (:nodes-under-mouse event))))
+
+(deftest test-panel-under-mouse
+  (is (not (panel-under-mouse? {:nodes-under-mouse [{:global-z 0}]})))
+  (is (panel-under-mouse? {:nodes-under-mouse [{:global-z 0}
+                                               {:global-z 1}]}))
+  (is (not (panel-under-mouse? {}))))
+
+(defn- graph-content-point
+  "Returns the position of the mouse event in the graph content coordinates.
+  The graph content is scrolled by the scroll state."
+  [state event]
+  (let [scroll @(:scroll-state-atom state)]
+    [(- (double (:local-x event)) (double (or (:x scroll) 0)))
+     (- (double (:local-y event)) (double (or (:y scroll) 0)))]))
+
+(defn- drag-event-handler
+  "Handles the mouse events of the box selection on the graph. The events are
+  handled on the whole spring view so that the box can be dragged also outside
+  the graph content node."
+  [state-atom event]
+  (let [state @state-atom
+        local-point? (and (number? (:local-x event))
+                          (number? (:local-y event)))]
     (cond
       (and (= :mouse-pressed (:type event))
-           local-point
-           (not= :going-down (:handling-phase event)))
-      (do
+           local-point?
+           (not= :coming-up (:handling-phase event))
+           (not (panel-under-mouse? event)))
+      (let [point (graph-content-point state event)]
         (swap! state-atom assoc
-               :drag-start local-point
-               :drag-current local-point
+               :drag-start point
+               :drag-current point
                :dragging? false)
         event)
 
       (and (= :mouse-moved (:type event))
-           local-point
+           local-point?
            (:drag-start state))
-      (let [start (:drag-start state)
+      (let [point (graph-content-point state event)
+            start (:drag-start state)
             dragging? (or (:dragging? state)
                           (> (Math/hypot (- (double (first start))
-                                            (double (first local-point)))
+                                            (double (first point)))
                                          (- (double (second start))
-                                            (double (second local-point))))
+                                            (double (second point))))
                              5.0))]
         (swap! state-atom assoc
-               :drag-current local-point
+               :drag-current point
                :dragging? dragging?)
         (when dragging?
           (swap! state-atom update :version inc))
         (if dragging? :stop event))
 
-      (and (= :mouse-released (:type event)) local-point)
-      (let [{:keys [drag-start dragging?]} state]
+      (and (= :mouse-released (:type event))
+           local-point?)
+      (let [{:keys [drag-start dragging?]} state
+            point (graph-content-point state event)]
         (swap! state-atom assoc
                :drag-start nil
                :drag-current nil
                :dragging? false)
         (if (and dragging? drag-start)
-          (let [rectangle (drag-rectangle drag-start local-point)
+          (let [rectangle (drag-rectangle drag-start point)
                 vars (mapv (fn [node-index]
                              (nth (:vars state) node-index))
                            (node-indices-in-rectangle state
-                                                      visible-node-indices
+                                                      (visible-node-indices state)
                                                       rectangle))]
             (if (chip/command-click? event)
               (toggle-cart-vars! state-atom vars)
@@ -1665,22 +1697,72 @@
             (swap! state-atom update :version inc)
             event)))
 
-      clicked?
-      (do
-        (let [node-index (node-index-at-event state visible-node-indices event)]
-          (cond
-            (nil? node-index)
-            (clear-var-selection! state-atom)
-
-            (chip/command-click? event)
-            (toggle-cart-var! state-atom (nth (:vars state) node-index))
-
-            :else
-            (select-var! state-atom (nth (:vars state) node-index))))
-        :stop)
-
       :else
       event)))
+
+(deftest test-drag-event-handler-does-not-start-a-drag-over-a-panel
+  (let [state-atom (dependable-atom/atom {:scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                                          :version 0})
+        event {:type :mouse-pressed
+               :local-x 100
+               :local-y 100
+               :handling-phase :on-target
+               :nodes-under-mouse [{:global-z 0} {:global-z 1}]}]
+    (is (= event (drag-event-handler state-atom event)))
+    (is (nil? (:drag-start @state-atom)))))
+
+(deftest test-drag-event-handler-follows-the-drag-outside-the-graph-content
+  (let [state-atom (dependable-atom/atom
+                    {:vars [["example.a" "x"] ["example.b" "y"]]
+                     :positions-array (float-array [0.0 0.0 10.0 0.0])
+                     :node-count 2
+                     :canvas-width 1000
+                     :canvas-height 700
+                     :scale 1.0
+                     :cart []
+                     :selected-var nil
+                     :scroll-state-atom (dependable-atom/atom {:x 100 :y 50})
+                     :version 0})
+        press {:type :mouse-pressed
+               :local-x 110
+               :local-y 60
+               :handling-phase :going-down
+               :nodes-under-mouse [{:global-z 0}]}
+        move {:type :mouse-moved
+              :local-x 1100
+              :local-y 600
+              :handling-phase :going-down
+              :nodes-under-mouse [{:global-z 0}]}
+        release {:type :mouse-released
+                 :local-x 1100
+                 :local-y 600
+                 :handling-phase :going-down
+                 :nodes-under-mouse [{:global-z 0}]}]
+    (drag-event-handler state-atom press)
+    (is (= [10.0 10.0] (:drag-start @state-atom)))
+    (is (= :stop (drag-event-handler state-atom move)))
+    (is (true? (:dragging? @state-atom)))
+    (is (= :stop (drag-event-handler state-atom release)))
+    (is (= [["example.a" "x"] ["example.b" "y"]]
+           (:cart @state-atom)))))
+
+(defn- graph-mouse-event-handler
+  [state-atom visible-node-indices _node event]
+  (if (and (= :mouse-clicked (:type event))
+           (not= :going-down (:handling-phase event)))
+    (let [state @state-atom
+          node-index (node-index-at-event state visible-node-indices event)]
+      (cond
+        (nil? node-index)
+        (clear-var-selection! state-atom)
+
+        (chip/command-click? event)
+        (toggle-cart-var! state-atom (nth (:vars state) node-index))
+
+        :else
+        (select-var! state-atom (nth (:vars state) node-index)))
+      :stop)
+    event))
 
 (defn- draw-graph!
   [state-atom ^floats positions visible-node-indices visible-edges
@@ -2945,14 +3027,15 @@
         vars (:cart state)]
     (when (seq vars)
       (right-aligned
-       (mouse-event-blocker
-        (layouts/with-maximum-size
-          400 (/ (:canvas-height state) 2)
-          (panel-box
-           (layouts/vertically-2 {}
-                                 (map (fn [var]
-                                        [chart-entry state-atom var (small-spring-graph-font)])
-                                      vars)))))))))
+       (assoc (mouse-event-blocker
+               (layouts/with-maximum-size
+                 400 (/ (:canvas-height state) 2)
+                 (panel-box
+                  (layouts/vertically-2 {}
+                                        (map (fn [var]
+                                               [chart-entry state-atom var (small-spring-graph-font)])
+                                             vars)))))
+              :z 1)))))
 
 (deftest test-chart-panel-lists-the-cart-vars
   (let [cart-vars [["example.a" "x"] ["example.b" "y"]]
