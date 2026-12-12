@@ -1721,25 +1721,27 @@
                                            content))
           :mouse-event-handler
           (fn [node event]
-            (when (and (= :mouse-wheel-rotated (:type event))
-                       (or (= :going-down (:handling-phase event))
-                           (= :on-target (:handling-phase event))))
-              (let [content (source-content-node node)
-                    viewport-width (double (or (:width node) 0))
-                    viewport-height (double (or (:height node) 0))
-                    content-width (double (or (:width content) viewport-width))
-                    content-height (double (or (:height content) viewport-height))
-                    amount (* 10 (or (:precise-wheel-rotation event) 0))
-                    scroll (if (:horizontal? event)
-                             (update @scroll-state-atom :x - amount)
-                             (update @scroll-state-atom :y - amount))]
-                (reset! scroll-state-atom
-                        (clamp-source-scroll scroll
-                                             viewport-width
-                                             viewport-height
-                                             content-width
-                                             content-height))))
-            event))))
+            (if (and (= :mouse-wheel-rotated (:type event))
+                     (or (= :going-down (:handling-phase event))
+                         (= :on-target (:handling-phase event))))
+              (do
+                (let [content (source-content-node node)
+                      viewport-width (double (or (:width node) 0))
+                      viewport-height (double (or (:height node) 0))
+                      content-width (double (or (:width content) viewport-width))
+                      content-height (double (or (:height content) viewport-height))
+                      amount (* 10 (or (:precise-wheel-rotation event) 0))
+                      scroll (if (:horizontal? event)
+                               (update @scroll-state-atom :x - amount)
+                               (update @scroll-state-atom :y - amount))]
+                  (reset! scroll-state-atom
+                          (clamp-source-scroll scroll
+                                               viewport-width
+                                               viewport-height
+                                               content-width
+                                               content-height)))
+                :stop)
+              event)))))
 
 (defn- source-text
   [row]
@@ -1755,7 +1757,7 @@
     (is (= 1 (count (:rows text-node))))
     (is (not (contains? text-node :adapt-to-space)))))
 
-(declare right-aligned)
+(declare right-aligned panel-box)
 
 (def ^:private panel-toggle-button-color [0.4 0.4 0.4])
 
@@ -1766,8 +1768,7 @@
              false
              (chip/text (if hidden? "open" "close") chip/text-color font)
              (fn [_node event]
-               (if (and (= :mouse-clicked (:type event))
-                        (not= :going-down (:handling-phase event)))
+               (if (= :mouse-clicked (:type event))
                  (do
                    (toggle! state-atom)
                    :stop)
@@ -1800,12 +1801,25 @@
                        font))
 
 (defn- tag-list-view
-  [state-atom font]
-  (if (tag-list-hidden? @state-atom)
-    (right-aligned (tag-list-toggle-button state-atom font))
-    (layouts/superimpose
-     (tag/tag-list state-atom font)
-     (right-aligned (tag-list-toggle-button state-atom font)))))
+  ([state-atom font]
+   (tag-list-view state-atom font nil))
+  ([state-atom font maximum-height]
+   (if (tag-list-hidden? @state-atom)
+     (right-aligned (tag-list-toggle-button state-atom font))
+     (let [state @state-atom
+           scroll-state-atom (:tag-list-scroll-state-atom state)
+           tag-list (if (and maximum-height scroll-state-atom)
+                      (layouts/with-maximum-size
+                        nil
+                        maximum-height
+                        (visuals/clip
+                         [ui/scroll-pane
+                          (tag/tag-list state-atom font)
+                          scroll-state-atom]))
+                      (tag/tag-list state-atom font))]
+       (layouts/superimpose
+        tag-list
+        (right-aligned (tag-list-toggle-button state-atom font)))))))
 
 (deftest test-toggle-tag-list
   (let [state-atom (dependable-atom/atom {:version 0})]
@@ -1852,27 +1866,121 @@
         (is (contains? local-ids :open-tag-list))
         (is (not (contains? local-ids :close-tag-list)))))))
 
-(defn- source-view
+(deftest test-tag-list-view-is-scrollable-when-given-a-maximum-height
+  (let [state-atom (dependable-atom/atom
+                    {:tags [{:id 0 :label "first"}]
+                     :tag-associations {}
+                     :selected-var ["example.a" "x"]
+                     :editing-tag-id nil
+                     :tag-list-hidden? false
+                     :tag-list-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})})
+        view (tag-list-view state-atom (visuals/default-font) 100)
+        nodes (tree-seq coll? seq view)]
+    (is (some #(= :clip (:type %)) nodes))))
+
+(defn- source-panel-hidden?
+  [state]
+  (boolean (:source-panel-hidden? state)))
+
+(defn- set-source-panel-hidden!
+  [state-atom hidden?]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc :source-panel-hidden? hidden?)
+               (update :version inc)))))
+
+(defn- toggle-source-panel!
   [state-atom]
+  (set-source-panel-hidden! state-atom
+                            (not (source-panel-hidden? @state-atom))))
+
+(defn- source-panel-toggle-button
+  [state-atom font]
+  (panel-toggle-button state-atom
+                       (source-panel-hidden? @state-atom)
+                       toggle-source-panel!
+                       :open-source-panel
+                       :close-source-panel
+                       font))
+
+(deftest test-toggle-source-panel
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (toggle-source-panel! state-atom)
+    (is (true? (source-panel-hidden? @state-atom)))
+    (is (= 1 (:version @state-atom)))
+    (toggle-source-panel! state-atom)
+    (is (false? (source-panel-hidden? @state-atom)))
+    (is (= 2 (:version @state-atom)))))
+
+(deftest test-source-panel-toggle-button-toggles-the-source-panel
+  (let [state-atom (dependable-atom/atom {:version 0})
+        button (source-panel-toggle-button state-atom (visuals/default-font))
+        click-event {:type :mouse-clicked
+                     :handling-phase :on-target}]
+    (is (= :stop ((:mouse-event-handler button) button click-event)))
+    (is (true? (source-panel-hidden? @state-atom)))
+    ((:mouse-event-handler button) button click-event)
+    (is (false? (source-panel-hidden? @state-atom)))))
+
+(defn- source-code-view
+  [state-atom font]
   (let [{:keys [selected-var]} @state-atom
         source (source-code-for-var selected-var)]
-    (layouts/box 10
-                 (visuals/rectangle-2 :fill-color panel-background-color
-                                      :corner-arc-radius 20)
-                 (layouts/fill :down
-                               (tag-list-view state-atom (small-spring-graph-font))
-                               (fill-available-area
-                                (source-scroll-view
-                                 (:source-scroll-state-atom @state-atom)
-                                 (layouts/vertically-2 {}
-                                                       (if source
-                                                         (for [row (string/split source #"\n")]
-                                                           (source-text row))
-                                                         (when selected-var
-                                                           (source-text (str "No source available for "
-                                                                             (var-label selected-var)))))))))
-                 {:fill-width? true
-                  :fill-height? true})))
+    (layouts/superimpose
+     (fill-available-area
+      (source-scroll-view
+       (:source-scroll-state-atom @state-atom)
+       [layouts/vertically-2 {}
+        (if source
+          (for [row (string/split source #"\n")]
+            (source-text row))
+          (when selected-var
+            (source-text (str "No source available for "
+                              (var-label selected-var)))))]))
+     (right-aligned
+      (source-panel-toggle-button state-atom font)))))
+
+(defn- source-view
+  [state-atom]
+  (let [state @state-atom
+        font (small-spring-graph-font)
+        maximum-tag-list-height (when-let [canvas-height (:canvas-height state)]
+                                  (quot canvas-height 4))]
+    (panel-box
+     (if (source-panel-hidden? state)
+       (layouts/vertically-2 {}
+                             (tag-list-view state-atom font maximum-tag-list-height)
+                             (right-aligned
+                              (source-panel-toggle-button state-atom font)))
+       (layouts/fill :down
+                     (tag-list-view state-atom font maximum-tag-list-height)
+                     (source-code-view state-atom font))))))
+
+(deftest test-source-view-hides-the-source-code-when-the-source-panel-is-closed
+  (let [view-for (fn [tag-list-hidden? source-panel-hidden?]
+                   (source-view
+                    (dependable-atom/atom
+                     {:selected-var ["example.a" "x"]
+                      :tags []
+                      :tag-associations {}
+                      :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                      :tag-list-hidden? tag-list-hidden?
+                      :source-panel-hidden? source-panel-hidden?})))
+        local-ids (fn [view]
+                    (set (keep :local-id
+                               (filter map? (tree-seq coll? seq view)))))]
+    (testing "an open source panel has close buttons"
+      (let [local-ids (local-ids (view-for false false))]
+        (is (contains? local-ids :close-source-panel))
+        (is (contains? local-ids :close-tag-list))
+        (is (not (contains? local-ids :open-source-panel)))))
+    (testing "a closed source panel has only the open button"
+      (let [local-ids (local-ids (view-for false true))]
+        (is (contains? local-ids :open-source-panel))
+        (is (not (contains? local-ids :close-source-panel)))
+        (is (contains? local-ids :close-tag-list))
+        (is (not (contains? local-ids :open-tag-list)))))))
 
 (deftest test-source-view-has-no-prompt-without-selection
   (let [state-atom (dependable-atom/atom
@@ -2027,7 +2135,7 @@
                                                   (:width child)
                                                   (:height child))])))})
 
-(defn- filter-panel-box
+(defn- panel-box
   [content]
   (layouts/box 10
                (visuals/rectangle-2 :fill-color panel-background-color
@@ -2043,14 +2151,14 @@
         font (small-spring-graph-font)]
     (if (filter-panel-hidden? state)
       (bottom-right-aligned
-       (filter-panel-box
+       (panel-box
         (filter-panel-toggle-button state-atom font)))
       (let [panel-height (max minimum-tag-filter-panel-height
                               (quot canvas-height 2))]
         (bottom-panel (- canvas-height panel-height)
                       panel-height
                       (bottom-aligned
-                       (filter-panel-box
+                       (panel-box
                         (layouts/vertically-2 {}
                                               (layouts/superimpose
                                                (layouts/flow (group-layout-button state-atom font))
@@ -2088,6 +2196,54 @@
         (is (not (contains? local-ids :close-filter-panel)))
         (is (not (contains? local-ids :group-layout)))))))
 
+(defn- source-panel
+  [state-atom]
+  (let [state @state-atom
+        canvas-height (:canvas-height state)
+        font (small-spring-graph-font)]
+    (if (and (tag-list-hidden? state)
+             (source-panel-hidden? state))
+      (bottom-right-aligned
+       (panel-box
+        (layouts/vertically-2 {}
+                              (tag-list-toggle-button state-atom font)
+                              (source-panel-toggle-button state-atom font))))
+      (let [panel-height (quot canvas-height 2)]
+        (bottom-panel (- canvas-height panel-height)
+                      panel-height
+                      (bottom-aligned
+                       (source-view state-atom)))))))
+
+(deftest test-source-panel-takes-at-most-half-of-the-screen
+  (let [panel-for (fn [state]
+                    (source-panel
+                     (dependable-atom/atom
+                      (merge {:canvas-height 500
+                              :canvas-width 1000
+                              :selected-var ["example.a" "x"]
+                              :tags []
+                              :tag-associations {}
+                              :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})}
+                             state))))]
+    (testing "an open source panel is at most half of the screen"
+      (let [panel (panel-for {:tag-list-hidden? false
+                              :source-panel-hidden? false})]
+        (is (= 250 (:height ((:get-size panel) panel 1000 500))))))
+    (testing "a tag list without the source panel is at most half of the screen"
+      (let [panel (panel-for {:tag-list-hidden? false
+                              :source-panel-hidden? true})]
+        (is (= 250 (:height ((:get-size panel) panel 1000 500))))))
+    (testing "when both are closed only the open buttons remain"
+      (let [panel (panel-for {:tag-list-hidden? true
+                              :source-panel-hidden? true})
+            local-ids (set (keep :local-id
+                                 (filter map? (tree-seq coll? seq panel))))]
+        (is (nil? (:type panel)))
+        (is (contains? local-ids :open-tag-list))
+        (is (contains? local-ids :open-source-panel))
+        (is (not (contains? local-ids :close-tag-list)))
+        (is (not (contains? local-ids :close-source-panel)))))))
+
 (defn- spring-scene
   [state-atom]
   (let [state @state-atom
@@ -2105,8 +2261,7 @@
     (layouts/superimpose graph-scene
                          (cond
                            (:selected-var state)
-                           [bottom-panel (quot (:canvas-height state) 2)
-                            (source-view state-atom)]
+                           [source-panel state-atom]
 
                            (or (seq (:tags state))
                                (seq (:vars state)))
@@ -2198,6 +2353,8 @@
                             :selected-namespaces #{}
                             :filter-panel-hidden? false
                             :tag-list-hidden? false
+                            :source-panel-hidden? false
+                            :tag-list-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                             :scroll-state-atom (dependable-atom/atom
                                                 (centered-scroll initial-viewport-width initial-canvas-height
                                                                  (:width initial-content) (:height initial-content)))
