@@ -1727,12 +1727,32 @@
                                 [[10 10] [500 500] [20 20]]
                                 {:x 0 :y 0 :width 100 :height 100}))))
 
+(defn- label-placement
+  "Returns the top left corner of a label. A centered label is placed so that
+  its middle point is at the given placement."
+  [child placement]
+  (if (:centered? child)
+    (let [[x y] placement]
+      [(- x (quot (long (:width child)) 2))
+       (- y (quot (long (:height child)) 2))])
+    placement))
+
+(deftest test-label-placement
+  (is (= [5 10] (label-placement {:width 10 :height 10} [5 10])))
+  (is (= [0 5]
+         (label-placement {:width 10 :height 10 :centered? true} [5 10])))
+  (is (= [45 30]
+         (label-placement {:width 20 :height 10 :centered? true} [55 35]))))
+
 (defn- label-layer-make-layout
   "Places the labels and drops the ones that are outside the visible area, so
   that labels that are not on the screen are not rendered."
   [{:keys [visible-rect] :as node}]
-  (let [placed-children (placing/place-children (:children node)
-                                                (:placements node))]
+  (let [placements (mapv label-placement
+                         (:children node)
+                         (:placements node))
+        placed-children (placing/place-children (:children node)
+                                                placements)]
     (assoc node :children
            (if visible-rect
              (filterv (fn [child]
@@ -1758,6 +1778,149 @@
              (mapv (juxt :x :y)
                    (:children (label-layer-make-layout (dissoc label-layer :visible-rect)))))))))
 
+(defn- graph-point-to-content
+  "Returns the content coordinates of a position in graph coordinates."
+  [translate-x translate-y scale [x y]]
+  [(+ (double translate-x) (* (double x) (double scale)))
+   (- (double translate-y) (* (double y) (double scale)))])
+
+(deftest test-graph-point-to-content
+  (is (= [60.0 60.0] (graph-point-to-content 60.0 60.0 1.0 [0.0 0.0])))
+  (is (= [80.0 40.0] (graph-point-to-content 60.0 60.0 2.0 [10.0 10.0]))))
+
+(defn- group-label-text
+  "Returns the label of a group, or nil when the group has no label."
+  [state group-key]
+  (cond
+    (string? group-key)
+    group-key
+
+    (number? group-key)
+    (or (some (fn [tag]
+                (when (= (:id tag) group-key)
+                  (:label tag)))
+              (:tags state))
+        (str group-key))
+
+    (= :ungrouped group-key)
+    "ungrouped"
+
+    :else
+    nil))
+
+(deftest test-group-label-text
+  (let [state {:tags [{:id 1 :label "layout"}]}]
+    (is (= "example.a" (group-label-text state "example.a")))
+    (is (= "layout" (group-label-text state 1)))
+    (is (= "7" (group-label-text state 7)))
+    (is (= "ungrouped" (group-label-text state :ungrouped)))
+    (is (nil? (group-label-text state :monolithic)))))
+
+(defn- group-label-color
+  "Returns the color of the label of a group."
+  [state tag-colors-by-id group-key]
+  (cond
+    (string? group-key)
+    (get (:namespace-colors state) group-key [1.0 1.0 1.0])
+
+    (number? group-key)
+    (get tag-colors-by-id group-key [1.0 1.0 1.0])
+
+    :else
+    [1.0 1.0 1.0]))
+
+(deftest test-group-label-color
+  (is (= [0.1 0.2 0.3]
+         (group-label-color {:namespace-colors {"example.a" [0.1 0.2 0.3]}}
+                            {}
+                            "example.a")))
+  (is (= [0.4 0.5 0.6]
+         (group-label-color {}
+                            {1 [0.4 0.5 0.6]}
+                            1)))
+  (is (= [1.0 1.0 1.0] (group-label-color {} {} :ungrouped))))
+
+(def ^:private group-label-nodes-atom (atom {}))
+
+(defn- group-label-node
+  "Returns the text node of a group label. The node is cached by its content so
+  that the same node object is used while the label stays the same, which lets
+  the view compiler reuse the measured text."
+  [label-text color]
+  (let [key [label-text color (long @font-size-atom)]]
+    (or (get @group-label-nodes-atom key)
+        (let [node (spring-graph-text label-text {:color color})]
+          (swap! group-label-nodes-atom assoc key node)
+          node))))
+
+(deftest test-group-label-node-is-cached
+  (let [previous-font-size @font-size-atom]
+    (try
+      (reset! font-size-atom 42)
+      (is (identical? (group-label-node "example.a" [1.0 1.0 1.0])
+                      (group-label-node "example.a" [1.0 1.0 1.0])))
+      (finally
+        (reset! font-size-atom previous-font-size)))))
+
+(defn- group-center-entries
+  "Returns [group-key [x y]] pairs of the middle point of the positions of the
+  nodes of every group. The positions are in graph coordinates. Groups without
+  nodes are not returned."
+  [groups node-indices ^floats positions]
+  (->> (group-by (fn [node-index]
+                   (nth groups node-index))
+                 node-indices)
+       (sort-by (comp str key))
+       (mapv (fn [[group-key node-indices]]
+               [group-key (positions-centroid
+                           (mapv (fn [node-index]
+                                   [(aget positions (int (* 2 node-index)))
+                                    (aget positions (int (inc (* 2 node-index))))])
+                                 node-indices))]))))
+
+(deftest test-group-center-entries
+  (let [positions (float-array [0.0 0.0 10.0 0.0 0.0 10.0 10.0 10.0])]
+    (is (= [[:first [5.0 0.0]] [:second [5.0 10.0]]]
+           (group-center-entries [:first :first :second :second]
+                                 [0 1 2 3]
+                                 positions)))
+    (testing "only the groups of the given nodes are returned"
+      (is (= [[:first [0.0 0.0]]]
+             (group-center-entries [:first :first :second :second]
+                                   [0]
+                                   positions))))))
+
+(defn- group-label-entries
+  "Returns [group-key placement label-text] triples for the labels of the
+  groups of the given nodes. The placements are the middle points of the groups
+  in content coordinates. Groups without a label are left out."
+  [state groups node-indices positions translate-x translate-y scale]
+  (->> (group-center-entries groups node-indices positions)
+       (keep (fn [[group-key center]]
+               (when-let [label-text (group-label-text state group-key)]
+                 [group-key
+                  (mapv #(Math/round (double %))
+                        (graph-point-to-content translate-x translate-y scale center))
+                  label-text])))
+       vec))
+
+(deftest test-group-label-entries
+  (let [state {:tags [{:id 1 :label "layout"}]}
+        positions (float-array [0.0 0.0 10.0 0.0 0.0 10.0 10.0 10.0])]
+    (is (= [[1 [65 60] "layout"]]
+           (group-label-entries state
+                                [1 1 :monolithic :monolithic]
+                                [0 1 2 3]
+                                positions
+                                60.0 60.0 1.0)))
+    (testing "groups without a label are left out"
+      (is (= []
+             (group-label-entries state
+                                  [:monolithic :monolithic :monolithic :monolithic]
+                                  [0 1 2 3]
+                                  positions
+                                  60.0 60.0 1.0))))))
+
 (defn- graph-view-node
   [state-atom ^floats positions visible-node-indices visible-edges
    width height version scale]
@@ -1777,7 +1940,7 @@
 (defn- graph-content
   [state-atom]
   (let [{:keys [settled? positions-array node-count version scale
-                canvas-width canvas-height selected-index
+                canvas-width canvas-height selected-index group-layout?
                 vars edges tags tag-associations] :as state} @state-atom
         visible-nodes (visible-node-indices-for-filters state)
         shown-edges (visible-edges edges visible-nodes)
@@ -1795,12 +1958,12 @@
                                     sort)
             tag-colors-by-id (tag/tag-colors tags)
             all-placements (mapv (fn [node-index]
-                                   (let [x (+ (double translate-x)
-                                              (* (double (aget positions (int (* 2 node-index))))
-                                                 (double label-scale)))
-                                         y (- (double translate-y)
-                                              (* (double (aget positions (int (inc (* 2 node-index)))))
-                                                 (double label-scale)))]
+                                   (let [[x y] (graph-point-to-content
+                                                translate-x
+                                                translate-y
+                                                label-scale
+                                                [(aget positions (int (* 2 node-index)))
+                                                 (aget positions (int (inc (* 2 node-index))))])]
                                      [(Math/round (+ x 6.0))
                                       (Math/round (- y 10.0))]))
                                  label-node-indices)
@@ -1810,25 +1973,51 @@
             label-entries (visible-label-entries label-node-indices
                                                  all-placements
                                                  (label-culling-rect visible-rect))
-            placements (mapv second label-entries)
-            children (mapv (fn [[node-index _]]
-                             ;; The local id keeps the id and the compilation
-                             ;; path of the label stable when other labels
-                             ;; appear or disappear, so that the rendered
-                             ;; label image can be reused.
-                             {:local-id (nth vars node-index)
-                              :node [create-label-node
-                                     state-atom
-                                     (nth vars node-index)
-                                     (if (= node-index selected-index)
-                                       [1.0 0.82 0.3]
-                                       (get (:namespace-colors state)
-                                            (var-namespace (nth vars node-index))
-                                            [1.0 1.0 1.0]))
-                                     tags
-                                     tag-colors-by-id
-                                     (get tag-associations (nth vars node-index) #{})]})
-                           label-entries)
+            ;; The node labels are hidden when the graph is zoomed out. The
+            ;; group labels are shown instead, at the middle point of every
+            ;; group. The monolithic layout has no group to label.
+            group-entries (when (and group-layout?
+                                     (empty? label-node-indices)
+                                     (not= [:monolithic]
+                                           (current-group-layout-signature state)))
+                            (group-label-entries state
+                                                 (groups-for-state state)
+                                                 (sort visible-nodes)
+                                                 positions
+                                                 translate-x
+                                                 translate-y
+                                                 label-scale))
+            placements (into (mapv second label-entries)
+                             (map second group-entries))
+            node-label-children (mapv (fn [[node-index _]]
+                                        ;; The local id keeps the id and the
+                                        ;; compilation path of the label stable
+                                        ;; when other labels appear or
+                                        ;; disappear, so that the rendered
+                                        ;; label image can be reused.
+                                        {:local-id (nth vars node-index)
+                                         :node [create-label-node
+                                                state-atom
+                                                (nth vars node-index)
+                                                (if (= node-index selected-index)
+                                                  [1.0 0.82 0.3]
+                                                  (get (:namespace-colors state)
+                                                       (var-namespace (nth vars node-index))
+                                                       [1.0 1.0 1.0]))
+                                                tags
+                                                tag-colors-by-id
+                                                (get tag-associations (nth vars node-index) #{})]})
+                                      label-entries)
+            group-label-children (mapv (fn [[group-key _ label-text]]
+                                         {:local-id [:group-label group-key]
+                                          :centered? true
+                                          :node (group-label-node
+                                                 label-text
+                                                 (group-label-color state
+                                                                    tag-colors-by-id
+                                                                    group-key))})
+                                       group-entries)
+            children (into node-label-children group-label-children)
             label-layer {:type :label-layer
                          :width content-width
                          :height content-height
@@ -2586,8 +2775,11 @@
   [tagging-view analysis])
 
 (defn spring-view-demo []
-  (analyze! "src"
-            #_"/Users/jukka/src/mappa/src")
+  ;; (reset! state/file-name "temp/mappa-state.edn")
+  ;; (analyze! "/Users/jukka/src/mappa/src")
+
+  (reset! state/file-name "temp/clojure-scope-state.edn")
+  (analyze! "src")
   [spring-view (:dependency-graph analysis #_core-analysis)])
 
 #_(application/def-start tagging-view-demo)
