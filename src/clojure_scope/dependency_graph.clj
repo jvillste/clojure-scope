@@ -2473,11 +2473,27 @@
                                            "No source available")))
                   text-nodes))))
 
+(defn- selected-var-maximum-content-height
+  "Returns the height that is left for the source code in the selected var tab
+  after the tag list and the tab headers."
+  [state]
+  (max 1
+       (- (quot (long (:canvas-height state)) 2)
+          100)))
+
+(deftest test-selected-var-maximum-content-height
+  (is (= 250 (selected-var-maximum-content-height {:canvas-height 700})))
+  (is (= 1 (selected-var-maximum-content-height {:canvas-height 100}))))
+
 (defn- selected-var-view
   [state-atom font]
-  (layouts/fill :down
-                (tag/tag-list state-atom font)
-                (source-code-content state-atom font)))
+  (layouts/vertically-2
+   {}
+   (tag/tag-list state-atom font)
+   (layouts/with-maximum-size
+     nil
+     (selected-var-maximum-content-height @state-atom)
+     (source-code-content state-atom font))))
 
 (defn- bottom-panel
   "Places the child at the given y with the given height so that the graph can
@@ -2757,7 +2773,8 @@
                            font))
 
     :selected-var
-    (selected-var-view state-atom font)
+    {:local-id :selected-var-content
+     :node (selected-var-view state-atom font)}
 
     nil))
 
@@ -2848,14 +2865,15 @@
     (is (= #{:group-layout :filters :selected-var}
            (tab-view-calls (panel-for {:selected-var ["example.a" "x"]}))))
     (testing "the selected var view is shown only in the selected var tab"
-      (let [fill-view? (fn [panel]
-                         (some (fn [node]
-                                 (and (map? node)
-                                      (= ::layouts/fill (:type node))))
-                               (tree-seq coll? seq panel)))]
-        (is (fill-view? (panel-for {:selected-var ["example.a" "x"]
-                                    :active-tab :selected-var})))
-        (is (not (fill-view? (panel-for {:selected-var ["example.a" "x"]}))))))))
+      (let [selected-var-content? (fn [panel]
+                                    (some (fn [node]
+                                            (and (map? node)
+                                                 (= :selected-var-content
+                                                    (:local-id node))))
+                                          (tree-seq coll? seq panel)))]
+        (is (selected-var-content? (panel-for {:selected-var ["example.a" "x"]
+                                               :active-tab :selected-var})))
+        (is (not (selected-var-content? (panel-for {:selected-var ["example.a" "x"]}))))))))
 
 (defn- mouse-event-blocker
   "Returns the node with a mouse event handler that stops the mouse events that
@@ -3040,6 +3058,39 @@
         (is (= :spring-view (:type (first (:children scene)))))
         (is (= tabbed-panel (first (second (:children scene)))))
         (is (= chart-panel (first (nth (:children scene) 2))))))))
+
+(deftest test-selected-var-tab-does-not-get-an-unbounded-height
+  (with-bindings (application/create-event-handling-state)
+    (let [state-atom (dependable-atom/atom
+                      {:settled? true
+                       :positions-array (float-array [0.0 0.0 10.0 0.0])
+                       :node-count 2
+                       :canvas-width 1000
+                       :canvas-height 700
+                       :scale 1.0
+                       :version 0
+                       :vars [["example.a" "x"] ["example.a" "y"]]
+                       :edges [[0 1]]
+                       :tags [{:id 1 :label "one"}]
+                       :tag-associations {["example.a" "x"] #{1}}
+                       :namespace-colors {"example.a" [1.0 0.0 0.0]}
+                       :active-tab :selected-var
+                       :chip-selections {}
+                       :cart [["example.a" "x"]]
+                       :selected-var ["example.a" "x"]
+                       :selected-index 0
+                       :filter-panel-hidden? false
+                       :scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                       :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})})
+          scene (spring-scene state-atom)
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls scene)
+                    1000 700)
+          nodes (filter map? (tree-seq map? :children laid-out))]
+      (is (every? (fn [node]
+                    (and (< (or (:width node) 0) 100000)
+                         (< (or (:height node) 0) 100000)))
+                  nodes)))))
 
 (defn spring-view [dependency-graph]
   (state/load-state!)
