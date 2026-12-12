@@ -2511,7 +2511,7 @@
     (is (= 1 (count (:rows text-node))))
     (is (not (contains? text-node :adapt-to-space)))))
 
-(declare right-aligned panel-box)
+(declare top-right-aligned right-aligned panel-box)
 
 (def ^:private panel-toggle-button-color [0.4 0.4 0.4])
 
@@ -2690,6 +2690,26 @@
                                                   (:height child))])))})
 
 (defn- right-aligned
+  "Returns a layout that fills the available area and places the child at its
+  right edge, like bottom-aligned places it at the bottom edge."
+  [child]
+  {:children [child]
+   :get-size (fn [_node available-width available-height]
+               {:width available-width
+                :height available-height})
+   :make-layout (fn [node]
+                  (update node :children
+                          (fn [[child]]
+                            [(placing/place-child child
+                                                  (- (:width node)
+                                                     (or (:width child) 0))
+                                                  0
+                                                  (:width child)
+                                                  (:height child))])))})
+
+(defn- top-right-aligned
+  "Returns a layout that places the child at the top right corner. The layout
+  is as high as the child so that it can be used inside a vertical stack."
   [child]
   {:children [child]
    :get-size (fn [node available-width _available-height]
@@ -2703,6 +2723,28 @@
                                                   0
                                                   (:width child)
                                                   (:height child))])))})
+
+(deftest test-right-aligned-fills-the-area-and-places-the-child-at-the-right
+  (with-bindings (view-compiler/state-bindings)
+    (let [alignment (right-aligned {:width 100 :height 50})]
+      (is (= {:width 1000 :height 500}
+             ((:get-size alignment) alignment 1000 500)))
+      (let [[child] (:children ((:make-layout alignment)
+                                (assoc alignment
+                                       :width 1000
+                                       :height 500)))]
+        (is (= [900 0 100 50]
+               ((juxt :x :y :width :height) child)))))))
+
+(deftest test-top-right-aligned-is-as-high-as-the-child
+  (with-bindings (view-compiler/state-bindings)
+    (let [alignment (top-right-aligned {:width 100 :height 50})]
+      (is (= {:width 1000 :height 50}
+             ((:get-size alignment) alignment 1000 500)))
+      (let [[child] (:children ((:make-layout alignment)
+                                (assoc alignment :width 1000)))]
+        (is (= [900 0]
+               ((juxt :x :y) child)))))))
 
 (defn- bottom-right-aligned
   [child]
@@ -2883,7 +2925,7 @@
                                                 (map (fn [tab]
                                                        [tab-button state-atom tab font])
                                                      (available-tabs state)))
-                                               (right-aligned
+                                               (top-right-aligned
                                                 (apply layouts/horizontally-2
                                                        {}
                                                        (remove nil?
