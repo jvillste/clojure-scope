@@ -411,7 +411,8 @@
                        (arrow-head-coordinates from to))]})
 
 (declare clear-var-selection! apply-group-layout!
-         current-group-layout-signature drag-event-handler)
+         current-group-layout-signature drag-event-handler
+         cart-tab-content)
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
   (cond
@@ -682,6 +683,9 @@
 (def ^:private node-color (Color. 80 150 255))
 (def ^:private selected-node-color (Color. 255 210 80))
 (def ^:private selected-label-color [1.0 0.82 0.3])
+(def ^:private selected-var-tab-ids
+  "The tabs that show the selected var."
+  #{:source :tags})
 (def ^:private cart-node-color (Color. 255 255 255))
 (def ^:private cart-label-color [1.0 1.0 1.0])
 
@@ -1120,7 +1124,7 @@
              :selected-index (when active-var
                                (var-index state active-var)))
       (cond-> (some? active-var)
-        (assoc :active-tab :selected-var))
+        (assoc :active-tab :source))
       (update :version inc)))
 
 (defn- select-var!
@@ -1139,7 +1143,7 @@
     (is (= {:cart [:b]
             :selected-var :b
             :selected-index 1
-            :active-tab :selected-var}
+            :active-tab :source}
            (select-keys @state-atom [:cart
                                      :selected-var
                                      :selected-index
@@ -1239,7 +1243,7 @@
              (-> state
                  (assoc :selected-var var
                         :selected-index (var-index state var)
-                        :active-tab :selected-var)
+                        :active-tab :source)
                  (update :version inc))))
     (reset-source-scroll! @state-atom)))
 
@@ -1271,7 +1275,8 @@
                         :drag-start nil
                         :drag-current nil
                         :dragging? false
-                        :active-tab (if (= :selected-var (:active-tab state))
+                        :active-tab (if (contains? selected-var-tab-ids
+                                                   (:active-tab state))
                                       :group-layout
                                       (:active-tab state)))
                  (update :version inc))
@@ -1283,7 +1288,7 @@
                                           :cart [:a :b]
                                           :selected-var :b
                                           :selected-index 1
-                                          :active-tab :selected-var
+                                          :active-tab :source
                                           :version 0})]
     (clear-var-selection! state-atom)
     (is (= {:cart [] :selected-var nil :selected-index nil :active-tab :group-layout}
@@ -1664,7 +1669,7 @@
 
 (defn- panel-under-mouse?
   "Returns true when the mouse is over a node that is drawn on top of the
-  graph, such as the tabbed panel or the chart."
+  graph, such as the tabbed panel."
   [event]
   (boolean (some (fn [node]
                    (pos? (long (or (:global-z node) 0))))
@@ -1981,7 +1986,7 @@
     (is (= {:cart [:a]
             :selected-index 0
             :selected-var :a
-            :active-tab :selected-var}
+            :active-tab :source}
            (select-keys @state-atom [:cart :selected-index :selected-var :active-tab])))
     (label-mouse-event-handler state-atom :b nil {:type :mouse-clicked})
     (is (= {:cart [:b]
@@ -2616,27 +2621,17 @@
                                            "No source available")))
                   text-nodes))))
 
-(defn- selected-var-maximum-content-height
-  "Returns the height that is left for the source code in the selected var tab
-  after the tag list and the tab headers."
+(defn- tab-content-maximum-height
+  "Returns the height that is left for the content of a tab after the tab
+  headers."
   [state]
   (max 1
        (- (quot (long (:canvas-height state)) 2)
           100)))
 
-(deftest test-selected-var-maximum-content-height
-  (is (= 250 (selected-var-maximum-content-height {:canvas-height 700})))
-  (is (= 1 (selected-var-maximum-content-height {:canvas-height 100}))))
-
-(defn- selected-var-view
-  [state-atom font]
-  (layouts/vertically-2
-   {}
-   (tag/tag-list state-atom font)
-   (layouts/with-maximum-size
-     nil
-     (selected-var-maximum-content-height @state-atom)
-     (source-code-content state-atom font))))
+(deftest test-tab-content-maximum-height
+  (is (= 250 (tab-content-maximum-height {:canvas-height 700})))
+  (is (= 1 (tab-content-maximum-height {:canvas-height 100}))))
 
 (defn- bottom-panel
   "Places the child at the given y with the given height so that the graph can
@@ -2835,14 +2830,16 @@
 (def ^:private tabs
   [{:id :group-layout :label "group layout"}
    {:id :filters :label "filters"}
-   {:id :selected-var :label "selected var"}])
+   {:id :cart :label "cart"}
+   {:id :source :label "source"}
+   {:id :tags :label "tags"}])
 
 (defn- available-tabs
-  "Returns the tabs that are shown. The selected var tab is shown only when a
-  var is selected."
+  "Returns the tabs that are shown. The source and tags tabs are shown only when
+  a var is selected."
   [state]
   (filterv (fn [tab]
-             (or (not= :selected-var (:id tab))
+             (or (not (contains? selected-var-tab-ids (:id tab)))
                  (:selected-var state)))
            tabs))
 
@@ -2889,7 +2886,7 @@
 (defn- clear-tab-button
   [state-atom font]
   (let [tab (active-tab @state-atom)]
-    (when (not= tab :selected-var)
+    (when (contains? #{:group-layout :filters} tab)
       (chip/node [:clear-tab tab]
                  clear-button-color
                  false
@@ -2910,12 +2907,12 @@
 
 (deftest test-active-tab-falls-back-when-the-selected-var-tab-disappears
   (is (= :group-layout
-         (active-tab {:active-tab :selected-var}))))
+         (active-tab {:active-tab :source}))))
 
 (deftest test-available-tabs
-  (is (= [:group-layout :filters]
+  (is (= [:group-layout :filters :cart]
          (mapv :id (available-tabs {}))))
-  (is (= [:group-layout :filters :selected-var]
+  (is (= [:group-layout :filters :cart :source :tags]
          (mapv :id (available-tabs {:selected-var ["example.a" "x"]})))))
 
 (deftest test-clear-tab-button-clears-the-chips-of-the-tab
@@ -2929,12 +2926,14 @@
     (is (= #{} (chip-selection/tag-ids @state-atom :filters)))
     (is (= #{} (chip-selection/namespaces @state-atom :filters)))))
 
-(deftest test-clear-tab-button-is-not-shown-in-the-selected-var-tab
-  (is (nil? (clear-tab-button (dependable-atom/atom
-                               {:active-tab :selected-var
-                                :selected-var ["example.a" "x"]
-                                :version 0})
-                              (visuals/default-font)))))
+(deftest test-clear-tab-button-is-not-shown-in-the-var-tabs
+  (doseq [tab [:cart :source :tags]]
+    (is (nil? (clear-tab-button (dependable-atom/atom
+                                 {:active-tab tab
+                                  :selected-var ["example.a" "x"]
+                                  :cart [["example.a" "x"]]
+                                  :version 0})
+                                (visuals/default-font))))))
 
 (defn- tab-content
   [state-atom font]
@@ -2957,9 +2956,20 @@
                            (:namespace-colors @state-atom)
                            font))
 
-    :selected-var
-    {:local-id :selected-var-content
-     :node (selected-var-view state-atom font)}
+    :cart
+    {:local-id :cart-content
+     :node (cart-tab-content state-atom font)}
+
+    :source
+    {:local-id :source-content
+     :node (layouts/with-maximum-size
+             nil
+             (tab-content-maximum-height @state-atom)
+             (source-code-content state-atom font))}
+
+    :tags
+    {:local-id :tags-content
+     :node (tag/tag-list state-atom font)}
 
     nil))
 
@@ -2980,10 +2990,18 @@
                        (panel-box
                         (layouts/vertically-2 {}
                                               (layouts/superimpose
-                                               (layouts/flow
-                                                (map (fn [tab]
-                                                       [tab-button state-atom tab font])
-                                                     (available-tabs state)))
+                                               ;; The tab buttons wrap before the
+                                               ;; clear and close buttons so that
+                                               ;; they do not overlap.
+                                               (layouts/with-maximum-size
+                                                 (max 100
+                                                      (- (:canvas-width state)
+                                                         300))
+                                                 nil
+                                                 (layouts/flow
+                                                  (map (fn [tab]
+                                                         [tab-button state-atom tab font])
+                                                       (available-tabs state))))
                                                (top-right-aligned
                                                 (apply layouts/horizontally-2
                                                        {}
@@ -2991,6 +3009,51 @@
                                                                [(clear-tab-button state-atom font)
                                                                 (filter-panel-toggle-button state-atom font)]))))
                                               (tab-content state-atom font)))))))))
+
+(deftest test-tab-buttons-do-not-overlap-the-clear-button
+  (with-bindings (application/create-event-handling-state)
+    (let [panel (tabbed-panel
+                 (dependable-atom/atom
+                  {:canvas-height 700
+                   :canvas-width 1000
+                   :tags [{:id 0 :label "first"}]
+                   :tag-associations {}
+                   :vars [["example.a" "x"]]
+                   :namespace-colors {}
+                   :cart [["example.a" "x"]]
+                   :selected-var ["example.a" "x"]
+                   :selected-index 0
+                   :active-tab :group-layout
+                   :chip-selections {}
+                   :filter-panel-hidden? false
+                   :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                   :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                   :version 0}))
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls panel)
+                    1000 700)
+          placed-nodes-by-local-id
+          (letfn [(walk [node x y]
+                    (let [x (+ x (or (:x node) 0))
+                          y (+ y (or (:y node) 0))]
+                      (concat (when (:local-id node)
+                                [[(:local-id node) (assoc node :x x :y y)]])
+                              (mapcat (fn [child]
+                                        (walk child x y))
+                                      (:children node)))))]
+            (into {} (walk laid-out 0 0)))
+          clear-button (get placed-nodes-by-local-id [:clear-tab :group-layout])
+          tab-nodes (keep (fn [[local-id node]]
+                            (when (and (vector? local-id)
+                                       (= :tab (first local-id)))
+                              node))
+                          placed-nodes-by-local-id)]
+      (is (= 5 (count tab-nodes)))
+      (is (every? (fn [tab-node]
+                    (or (not= (:y tab-node) (:y clear-button))
+                        (<= (+ (:x tab-node) (:width tab-node))
+                            (:x clear-button))))
+                  tab-nodes)))))
 
 (defn- view-call-functions
   "Returns the functions of the view calls in the view."
@@ -3025,12 +3088,12 @@
                  :version 0}))
         local-ids (set (keep :local-id
                              (filter map? (tree-seq coll? seq panel))))]
-    (is (= #{:group-layout :filters} (tab-view-calls panel)))
+    (is (= #{:group-layout :filters :cart} (tab-view-calls panel)))
     (is (contains? local-ids [:clear-tab :group-layout]))
     (is (contains? local-ids :close-filter-panel))
-    (is (not (contains? local-ids [:clear-tab :selected-var])))))
+    (is (not (contains? local-ids [:clear-tab :cart])))))
 
-(deftest test-tabbed-panel-shows-the-selected-var-tab-only-with-a-selection
+(deftest test-tabbed-panel-shows-the-source-and-tags-tabs-only-with-a-selection
   (let [panel-for (fn [state]
                     (tabbed-panel
                      (dependable-atom/atom
@@ -3045,54 +3108,25 @@
                               :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                               :version 0}
                              state))))]
-    (is (= #{:group-layout :filters}
+    (is (= #{:group-layout :filters :cart}
            (tab-view-calls (panel-for {}))))
-    (is (= #{:group-layout :filters :selected-var}
+    (is (= #{:group-layout :filters :cart :source :tags}
            (tab-view-calls (panel-for {:selected-var ["example.a" "x"]}))))
-    (testing "the selected var view is shown only in the selected var tab"
-      (let [selected-var-content? (fn [panel]
-                                    (some (fn [node]
-                                            (and (map? node)
-                                                 (= :selected-var-content
-                                                    (:local-id node))))
-                                          (tree-seq coll? seq panel)))]
-        (is (selected-var-content? (panel-for {:selected-var ["example.a" "x"]
-                                               :active-tab :selected-var})))
-        (is (not (selected-var-content? (panel-for {:selected-var ["example.a" "x"]}))))))))
+    (testing "the source content is shown only in the source tab"
+      (let [content-shown? (fn [panel local-id]
+                             (some (fn [node]
+                                     (and (map? node)
+                                          (= local-id (:local-id node))))
+                                   (tree-seq coll? seq panel)))]
+        (is (content-shown? (panel-for {:selected-var ["example.a" "x"]
+                                        :active-tab :source})
+                            :source-content))
+        (is (not (content-shown? (panel-for {:selected-var ["example.a" "x"]})
+                                 :source-content)))
+        (is (content-shown? (panel-for {:active-tab :cart})
+                            :cart-content))))))
 
-(defn- mouse-event-blocker
-  "Returns the node with a mouse event handler that stops the mouse events that
-  are not handled by its children. The going down phase is not stopped so that
-  a child can be the target of the event."
-  [node]
-  (assoc node :mouse-event-handler
-         (fn [_node event]
-           (if (and (contains? #{:mouse-clicked
-                                 :mouse-wheel-rotated
-                                 :mouse-pressed}
-                               (:type event))
-                    (not= :going-down (:handling-phase event)))
-             :stop
-             event))))
-
-(deftest test-mouse-event-blocker
-  (let [blocker (mouse-event-blocker {:type :test})
-        handler (:mouse-event-handler blocker)]
-    (testing "does not stop the going down phase"
-      (is (= {:type :mouse-clicked :handling-phase :going-down}
-             (handler blocker {:type :mouse-clicked
-                               :handling-phase :going-down}))))
-    (testing "stops clicks that are not handled by a child"
-      (is (= :stop (handler blocker {:type :mouse-clicked
-                                     :handling-phase :on-target})))
-      (is (= :stop (handler blocker {:type :mouse-pressed
-                                     :handling-phase :on-target}))))
-    (testing "lets other events through"
-      (is (= {:type :mouse-moved :handling-phase :on-target}
-             (handler blocker {:type :mouse-moved
-                               :handling-phase :on-target}))))))
-
-(defn- chart-label-mouse-event-handler
+(defn- cart-label-mouse-event-handler
   [state-atom var _node event]
   (if (= :mouse-clicked (:type event))
     (do
@@ -3100,7 +3134,7 @@
       :stop)
     event))
 
-(defn- chart-entry
+(defn- cart-entry
   "Returns the label of the var as it is drawn in the graph. Clicking the label
   makes the var the active var of the cart."
   [state-atom var tags tag-colors tag-associations]
@@ -3110,118 +3144,83 @@
                 (get (:namespace-colors state)
                      (var-namespace var)
                      [1.0 1.0 1.0]))]
-    {:local-id [:chart-entry var]
+    {:local-id [:cart-entry var]
      ;; The whole row can be clicked, not only the text of the label.
      :mouse-event-handler (fn [_node event]
-                            (chart-label-mouse-event-handler state-atom var nil event))
+                            (cart-label-mouse-event-handler state-atom var nil event))
      :node (create-label-node state-atom
                               var
                               color
                               tags
                               tag-colors
                               (get tag-associations var #{})
-                              chart-label-mouse-event-handler)}))
+                              cart-label-mouse-event-handler)}))
 
-(deftest test-chart-entry-activates-the-var
+(deftest test-cart-entry-activates-the-var
   (let [state-atom (dependable-atom/atom {:vars [["example.a" "x"] ["example.a" "y"]]
                                           :cart [["example.a" "x"] ["example.a" "y"]]
                                           :selected-var ["example.a" "x"]
                                           :selected-index 0
                                           :namespace-colors {}
                                           :version 0})
-        entry (chart-entry state-atom ["example.a" "y"] [] {} {})]
-    (is (= [:chart-entry ["example.a" "y"]] (:local-id entry)))
+        entry (cart-entry state-atom ["example.a" "y"] [] {} {})]
+    (is (= [:cart-entry ["example.a" "y"]] (:local-id entry)))
     (is (= async-renderer/async-renderer (first (:node entry))))
-    (is (= :stop (chart-label-mouse-event-handler state-atom
-                                                  ["example.a" "y"]
-                                                  nil
-                                                  {:type :mouse-clicked})))
+    (is (= :stop (cart-label-mouse-event-handler state-atom
+                                                 ["example.a" "y"]
+                                                 nil
+                                                 {:type :mouse-clicked})))
     (is (= ["example.a" "y"] (:selected-var @state-atom)))
     (is (= 1 (:selected-index @state-atom)))))
 
-(defn- chart-scroll-state-atom
+(defn- cart-scroll-state-atom
   [state]
-  (or (:chart-scroll-state-atom state)
+  (or (:cart-scroll-state-atom state)
       (dependable-atom/atom {:x 0 :y 0})))
 
-(defn- content-width-scroll-view
-  "Returns a scroll view that is as wide as its content, up to the available
-  width, and as high as the available height."
-  [scroll-state-atom content]
-  (let [scroll-view (source-scroll-view scroll-state-atom content)]
-    {:children [scroll-view]
-     :get-size (fn [node available-width available-height]
-                 (let [measured-content (source-content-node (first (:children node)))]
-                   {:width (min (double available-width)
-                                (double (or (:width measured-content)
-                                            available-width)))
-                    :height available-height}))
-     :make-layout (fn [node]
-                    (update node :children
-                            (fn [[child]]
-                              [(placing/place-child child
-                                                    0
-                                                    0
-                                                    (:width node)
-                                                    (:height node))])))}))
-
-(defn- chart-panel
-  "Returns the chart that lists the vars in the cart on the right edge of the
-  graph. The vars are shown like the labels in the graph, with the name, the
-  namespace and the tags. The active var is highlighted and clicking a var makes
-  it active. The chart scrolls when the cart does not fit on the screen."
-  [state-atom]
+(defn- cart-tab-content
+  "Returns the contents of the cart tab: the vars in the cart shown like the
+  labels in the graph, with the name, the namespace and the tags. Clicking a var
+  makes it the active var."
+  [state-atom font]
   (let [state @state-atom
-        vars (:cart state)
         tags (:tags state)
         tag-colors (tag/tag-colors tags)
         tag-associations (:tag-associations state)]
-    (when (seq vars)
-      (right-aligned
-       (assoc (mouse-event-blocker
-               (layouts/with-maximum-size
-                 (:canvas-width state)
-                 (/ (:canvas-height state) 2)
-                 (layouts/box 10
-                              (visuals/rectangle-2 :fill-color panel-background-color
-                                                   :corner-arc-radius 20)
-                              (content-width-scroll-view
-                               (chart-scroll-state-atom state)
-                               (layouts/vertically-2
-                                {}
-                                (map (fn [var]
-                                       [chart-entry state-atom var tags tag-colors tag-associations])
-                                     vars)))
-                              {:fill-height? true})))
-              :z 1)))))
+    (layouts/with-maximum-size
+      nil
+      (tab-content-maximum-height state)
+      (source-scroll-view
+       (cart-scroll-state-atom state)
+       (layouts/vertically-2
+        {}
+        (map (fn [var]
+               [cart-entry state-atom var tags tag-colors tag-associations])
+             (:cart state)))))))
 
-(deftest test-chart-panel-lists-the-cart-vars
+(deftest test-cart-tab-lists-the-cart-vars
   (let [cart-vars [["example.a" "x"] ["example.b" "y"]]
-        panel (chart-panel
-               (dependable-atom/atom {:vars cart-vars
-                                      :cart cart-vars
-                                      :selected-var (second cart-vars)
-                                      :selected-index 1
-                                      :tags [{:id 1 :label "one"}]
-                                      :tag-associations {["example.a" "x"] #{1}}
-                                      :namespace-colors {"example.a" [1.0 0.0 0.0]
-                                                         "example.b" [0.0 1.0 0.0]}
-                                      :canvas-width 1000
-                                      :canvas-height 500
-                                      :version 0}))
-        chart-entry-ids (->> (tree-seq coll? seq panel)
-                             (keep :local-id)
+        content (cart-tab-content
+                 (dependable-atom/atom {:vars cart-vars
+                                        :cart cart-vars
+                                        :selected-var (second cart-vars)
+                                        :selected-index 1
+                                        :tags [{:id 1 :label "one"}]
+                                        :tag-associations {["example.a" "x"] #{1}}
+                                        :namespace-colors {"example.a" [1.0 0.0 0.0]
+                                                           "example.b" [0.0 1.0 0.0]}
+                                        :canvas-width 1000
+                                        :canvas-height 500
+                                        :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                                        :version 0})
+                 (small-spring-graph-font))
+        cart-entry-vars (->> (tree-seq coll? seq content)
                              (filter #(and (vector? %)
-                                           (= :chart-entry (first %))))
-                             vec)]
-    (is (= [[:chart-entry ["example.a" "x"]]
-            [:chart-entry ["example.b" "y"]]]
-           chart-entry-ids)))
-  (is (nil? (chart-panel (dependable-atom/atom {:cart []
-                                                :canvas-height 500
-                                                :version 0})))))
+                                           (identical? cart-entry (first %))))
+                             (mapv #(nth % 2)))]
+    (is (= cart-vars cart-entry-vars))))
 
-(deftest test-chart-entries-show-the-full-var-label
+(deftest test-cart-entries-show-the-full-var-label
   (with-bindings (application/create-event-handling-state)
     (let [var ["a.very.long.namespace.name" "a-very-long-var-name-that-does-not-fit"]
           state-atom (dependable-atom/atom
@@ -3234,11 +3233,11 @@
                        :namespace-colors {}
                        :canvas-width 1000
                        :canvas-height 700
-                       :chart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                       :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                        :version 0})
-          panel (chart-panel state-atom)
+          content (cart-tab-content state-atom (small-spring-graph-font))
           laid-out (layout/layout-scene-graph
-                    (view-compiler/compile-view-calls panel)
+                    (view-compiler/compile-view-calls content)
                     1000 700)
           text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                              (tree-seq map? :children laid-out))]
@@ -3247,26 +3246,6 @@
         (is (some #(= (first var) (:string %)) text-nodes)))
       (testing "the tag is shown"
         (is (some #(= "a tag with a long label" (:string %)) text-nodes))))))
-
-(deftest test-chart-panel-lists-the-cart-vars
-  (let [cart-vars [["example.a" "x"] ["example.b" "y"]]
-        panel (chart-panel
-               (dependable-atom/atom {:vars cart-vars
-                                      :cart cart-vars
-                                      :selected-var (second cart-vars)
-                                      :selected-index 1
-                                      :namespace-colors {"example.a" [1.0 0.0 0.0]
-                                                         "example.b" [0.0 1.0 0.0]}
-                                      :canvas-height 500
-                                      :version 0}))
-        chart-entries (filter (fn [node]
-                                (and (vector? node)
-                                     (identical? chart-entry (first node))))
-                              (tree-seq coll? seq panel))]
-    (is (= cart-vars (mapv #(nth % 2) chart-entries))))
-  (is (nil? (chart-panel (dependable-atom/atom {:cart []
-                                                :canvas-height 500
-                                                :version 0})))))
 
 (deftest test-tabbed-panel-places-the-tabs-left-and-the-buttons-right
   (with-bindings (application/create-event-handling-state)
@@ -3318,9 +3297,7 @@
     (layouts/superimpose graph-scene
                          (when (or (seq (:tags state))
                                    (seq (:vars state)))
-                           [tabbed-panel state-atom])
-                         (when (seq (:cart state))
-                           [chart-panel state-atom]))))
+                           [tabbed-panel state-atom]))))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
   (let [state-atom (dependable-atom/atom
@@ -3366,46 +3343,47 @@
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
         (is (= tabbed-panel (first (second (:children scene)))))))
-    (testing "the chart is shown when the cart has vars"
+    (testing "the cart does not add a panel of its own"
       (swap! state-atom assoc :cart [["example.a" "x"]])
       (let [scene (spring-scene state-atom)]
-        (is (= 3 (count (:children scene))))
+        (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= tabbed-panel (first (second (:children scene)))))
-        (is (= chart-panel (first (nth (:children scene) 2))))))))
+        (is (= tabbed-panel (first (second (:children scene)))))))))
 
-(deftest test-selected-var-tab-does-not-get-an-unbounded-height
+(deftest test-var-tabs-do-not-get-an-unbounded-height
   (with-bindings (application/create-event-handling-state)
-    (let [state-atom (dependable-atom/atom
-                      {:settled? true
-                       :positions-array (float-array [0.0 0.0 10.0 0.0])
-                       :node-count 2
-                       :canvas-width 1000
-                       :canvas-height 700
-                       :scale 1.0
-                       :version 0
-                       :vars [["example.a" "x"] ["example.a" "y"]]
-                       :edges [[0 1]]
-                       :tags [{:id 1 :label "one"}]
-                       :tag-associations {["example.a" "x"] #{1}}
-                       :namespace-colors {"example.a" [1.0 0.0 0.0]}
-                       :active-tab :selected-var
-                       :chip-selections {}
-                       :cart [["example.a" "x"]]
-                       :selected-var ["example.a" "x"]
-                       :selected-index 0
-                       :filter-panel-hidden? false
-                       :scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
-                       :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})})
-          scene (spring-scene state-atom)
-          laid-out (layout/layout-scene-graph
-                    (view-compiler/compile-view-calls scene)
-                    1000 700)
-          nodes (filter map? (tree-seq map? :children laid-out))]
-      (is (every? (fn [node]
-                    (and (< (or (:width node) 0) 100000)
-                         (< (or (:height node) 0) 100000)))
-                  nodes)))))
+    (doseq [active-tab [:source :tags :cart]]
+      (let [state-atom (dependable-atom/atom
+                        {:settled? true
+                         :positions-array (float-array [0.0 0.0 10.0 0.0])
+                         :node-count 2
+                         :canvas-width 1000
+                         :canvas-height 700
+                         :scale 1.0
+                         :version 0
+                         :vars [["example.a" "x"] ["example.a" "y"]]
+                         :edges [[0 1]]
+                         :tags [{:id 1 :label "one"}]
+                         :tag-associations {["example.a" "x"] #{1}}
+                         :namespace-colors {"example.a" [1.0 0.0 0.0]}
+                         :active-tab active-tab
+                         :chip-selections {}
+                         :cart [["example.a" "x"]]
+                         :selected-var ["example.a" "x"]
+                         :selected-index 0
+                         :filter-panel-hidden? false
+                         :scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                         :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                         :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})})
+            scene (spring-scene state-atom)
+            laid-out (layout/layout-scene-graph
+                      (view-compiler/compile-view-calls scene)
+                      1000 700)
+            nodes (filter map? (tree-seq map? :children laid-out))]
+        (is (every? (fn [node]
+                      (and (< (or (:width node) 0) 100000)
+                           (< (or (:height node) 0) 100000)))
+                    nodes))))))
 
 (defn spring-view [dependency-graph]
   (state/load-state!)
@@ -3451,7 +3429,7 @@
                                                 (centered-scroll initial-viewport-width initial-canvas-height
                                                                  (:width initial-content) (:height initial-content)))
                             :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
-                            :chart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                            :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                             :last-window-width initial-viewport-width
                             :last-window-height initial-viewport-height
                             :canvas-width initial-viewport-width
