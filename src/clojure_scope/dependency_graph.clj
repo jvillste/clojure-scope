@@ -681,6 +681,7 @@
 (def ^:private edge-color (Color. 140 140 155))
 (def ^:private node-color (Color. 80 150 255))
 (def ^:private selected-node-color (Color. 255 210 80))
+(def ^:private selected-label-color [1.0 0.82 0.3])
 
 (defn- element-count
   [node-count]
@@ -1968,27 +1969,30 @@
 (defn- label-content
   "Builds the scene graph of a var label: the var name, the namespace and the
   tags of the var."
-  [state-atom var color var-tags tag-colors]
-  (let [mouse-event-handler (fn [node event]
-                              (label-mouse-event-handler state-atom var node event))
-        label-text (fn [string font]
-                     (assoc (text string color font)
-                            :mouse-event-handler mouse-event-handler
-                            :can-gain-focus? true))]
-    (assoc (layouts/with-margins 10 0 0 10
-             (layouts/vertically-2 {}
-                                   (label-text (str (second var)) (spring-graph-font))
-                                   (label-text (str (first var)) (small-spring-graph-font))
-                                   (when (seq var-tags)
-                                     (apply layouts/flow
-                                            (map (fn [tag-definition]
-                                                   [tag/create-graph-chip
-                                                    state-atom
-                                                    tag-definition
-                                                    (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
-                                                    (small-spring-graph-font)])
-                                                 var-tags)))))
-           :local-id var)))
+  ([state-atom var color var-tags tag-colors]
+   (label-content state-atom var color var-tags tag-colors
+                  label-mouse-event-handler))
+  ([state-atom var color var-tags tag-colors event-handler]
+   (let [mouse-event-handler (fn [node event]
+                               (event-handler state-atom var node event))
+         label-text (fn [string font]
+                      (assoc (text string color font)
+                             :mouse-event-handler mouse-event-handler
+                             :can-gain-focus? true))]
+     (assoc (layouts/with-margins 10 0 0 10
+              (layouts/vertically-2 {}
+                                    (label-text (str (second var)) (spring-graph-font))
+                                    (label-text (str (first var)) (small-spring-graph-font))
+                                    (when (seq var-tags)
+                                      (apply layouts/flow
+                                             (map (fn [tag-definition]
+                                                    [tag/create-graph-chip
+                                                     state-atom
+                                                     tag-definition
+                                                     (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
+                                                     (small-spring-graph-font)])
+                                                  var-tags)))))
+            :local-id var))))
 
 (deftest test-label-text-does-not-wrap
   (let [state-atom (dependable-atom/atom {:selected-index nil
@@ -2008,14 +2012,18 @@
 
 (defn- create-label-node
   ([state-atom var color]
-   (create-label-node state-atom var color [] {} #{}))
+   (create-label-node state-atom var color [] {} #{} label-mouse-event-handler))
   ([state-atom var color tags tag-colors tag-ids]
+   (create-label-node state-atom var color tags tag-colors tag-ids
+                      label-mouse-event-handler))
+  ([state-atom var color tags tag-colors tag-ids event-handler]
    [async-renderer/async-renderer
     (label-content state-atom
                    var
                    color
                    (tags-of-var tags tag-ids)
-                   tag-colors)]))
+                   tag-colors
+                   event-handler)]))
 
 (deftest test-label-node-renders-through-the-async-renderer-component
   (let [state-atom (dependable-atom/atom {:selected-index nil
@@ -2385,7 +2393,7 @@
                                                 state-atom
                                                 (nth vars node-index)
                                                 (if (= node-index selected-index)
-                                                  [1.0 0.82 0.3]
+                                                  selected-label-color
                                                   (get (:namespace-colors state)
                                                        (var-namespace (nth vars node-index))
                                                        [1.0 1.0 1.0]))
@@ -3033,51 +3041,35 @@
              (handler blocker {:type :mouse-moved
                                :handling-phase :on-target}))))))
 
-(def ^:private chart-maximum-entry-text-width 300)
-
-(defn- truncated-label
-  "Returns the label shortened with an ellipsis so that it fits the given
-  width."
-  [font label maximum-width]
-  (if (<= (font/width font label) maximum-width)
-    label
-    (let [ellipsis "..."
-          fits? (fn [length]
-                  (<= (font/width font (str (subs label 0 length) ellipsis))
-                      maximum-width))]
-      (loop [length (dec (count label))]
-        (cond
-          (fits? length) (str (subs label 0 length) ellipsis)
-          (zero? length) ellipsis
-          :else (recur (dec length)))))))
-
-(deftest test-truncated-label
-  (let [font (create-font 20)]
-    (is (= "short" (truncated-label font "short" 1000)))
-    (let [truncated (truncated-label font
-                                     "a-very-long-namespace/a-very-long-var-name"
-                                     100)]
-      (is (<= (font/width font truncated) 100))
-      (is (string/ends-with? truncated "...")))))
+(defn- chart-label-mouse-event-handler
+  [state-atom var _node event]
+  (if (= :mouse-clicked (:type event))
+    (do
+      (activate-cart-var! state-atom var)
+      :stop)
+    event))
 
 (defn- chart-entry
-  [state-atom var font]
-  (chip/node [:chart-entry var]
-             (get (:namespace-colors @state-atom)
-                  (var-namespace var)
-                  [0.4 0.4 0.6])
-             (= var (:selected-var @state-atom))
-             (chip/text (truncated-label font
-                                         (var-label var)
-                                         chart-maximum-entry-text-width)
-                        chip/text-color
-                        font)
-             (fn [_node event]
-               (if (= :mouse-clicked (:type event))
-                 (do
-                   (activate-cart-var! state-atom var)
-                   :stop)
-                 event))))
+  "Returns the label of the var as it is drawn in the graph. Clicking the label
+  makes the var the active var of the cart."
+  [state-atom var tags tag-colors tag-associations]
+  (let [state @state-atom
+        color (if (= var (:selected-var state))
+                selected-label-color
+                (get (:namespace-colors state)
+                     (var-namespace var)
+                     [1.0 1.0 1.0]))]
+    {:local-id [:chart-entry var]
+     ;; The whole row can be clicked, not only the text of the label.
+     :mouse-event-handler (fn [_node event]
+                            (chart-label-mouse-event-handler state-atom var nil event))
+     :node (create-label-node state-atom
+                              var
+                              color
+                              tags
+                              tag-colors
+                              (get tag-associations var #{})
+                              chart-label-mouse-event-handler)}))
 
 (deftest test-chart-entry-activates-the-var
   (let [state-atom (dependable-atom/atom {:vars [["example.a" "x"] ["example.a" "y"]]
@@ -3086,9 +3078,13 @@
                                           :selected-index 0
                                           :namespace-colors {}
                                           :version 0})
-        entry (chart-entry state-atom ["example.a" "y"] (create-font 20))]
+        entry (chart-entry state-atom ["example.a" "y"] [] {} {})]
     (is (= [:chart-entry ["example.a" "y"]] (:local-id entry)))
-    (is (= :stop ((:mouse-event-handler entry) entry {:type :mouse-clicked})))
+    (is (= async-renderer/async-renderer (first (:node entry))))
+    (is (= :stop (chart-label-mouse-event-handler state-atom
+                                                  ["example.a" "y"]
+                                                  nil
+                                                  {:type :mouse-clicked})))
     (is (= ["example.a" "y"] (:selected-var @state-atom)))
     (is (= 1 (:selected-index @state-atom)))))
 
@@ -3097,26 +3093,109 @@
   (or (:chart-scroll-state-atom state)
       (dependable-atom/atom {:x 0 :y 0})))
 
+(defn- content-width-scroll-view
+  "Returns a scroll view that is as wide as its content, up to the available
+  width, and as high as the available height."
+  [scroll-state-atom content]
+  (let [scroll-view (source-scroll-view scroll-state-atom content)]
+    {:children [scroll-view]
+     :get-size (fn [node available-width available-height]
+                 (let [measured-content (source-content-node (first (:children node)))]
+                   {:width (min (double available-width)
+                                (double (or (:width measured-content)
+                                            available-width)))
+                    :height available-height}))
+     :make-layout (fn [node]
+                    (update node :children
+                            (fn [[child]]
+                              [(placing/place-child child
+                                                    0
+                                                    0
+                                                    (:width node)
+                                                    (:height node))])))}))
+
 (defn- chart-panel
   "Returns the chart that lists the vars in the cart on the right edge of the
-  graph. The active var is highlighted and clicking a var makes it active. The
-  chart scrolls when the cart does not fit on the screen."
+  graph. The vars are shown like the labels in the graph, with the name, the
+  namespace and the tags. The active var is highlighted and clicking a var makes
+  it active. The chart scrolls when the cart does not fit on the screen."
   [state-atom]
   (let [state @state-atom
-        vars (:cart state)]
+        vars (:cart state)
+        tags (:tags state)
+        tag-colors (tag/tag-colors tags)
+        tag-associations (:tag-associations state)]
     (when (seq vars)
       (right-aligned
        (assoc (mouse-event-blocker
                (layouts/with-maximum-size
-                 400 (/ (:canvas-height state) 2)
-                 (panel-box
-                  (source-scroll-view
-                   (chart-scroll-state-atom state)
-                   (layouts/vertically-2 {}
-                                         (map (fn [var]
-                                                [chart-entry state-atom var (small-spring-graph-font)])
-                                              vars))))))
+                 (:canvas-width state)
+                 (/ (:canvas-height state) 2)
+                 (layouts/box 10
+                              (visuals/rectangle-2 :fill-color panel-background-color
+                                                   :corner-arc-radius 20)
+                              (content-width-scroll-view
+                               (chart-scroll-state-atom state)
+                               (layouts/vertically-2
+                                {}
+                                (map (fn [var]
+                                       [chart-entry state-atom var tags tag-colors tag-associations])
+                                     vars)))
+                              {:fill-height? true})))
               :z 1)))))
+
+(deftest test-chart-panel-lists-the-cart-vars
+  (let [cart-vars [["example.a" "x"] ["example.b" "y"]]
+        panel (chart-panel
+               (dependable-atom/atom {:vars cart-vars
+                                      :cart cart-vars
+                                      :selected-var (second cart-vars)
+                                      :selected-index 1
+                                      :tags [{:id 1 :label "one"}]
+                                      :tag-associations {["example.a" "x"] #{1}}
+                                      :namespace-colors {"example.a" [1.0 0.0 0.0]
+                                                         "example.b" [0.0 1.0 0.0]}
+                                      :canvas-width 1000
+                                      :canvas-height 500
+                                      :version 0}))
+        chart-entry-ids (->> (tree-seq coll? seq panel)
+                             (keep :local-id)
+                             (filter #(and (vector? %)
+                                           (= :chart-entry (first %))))
+                             vec)]
+    (is (= [[:chart-entry ["example.a" "x"]]
+            [:chart-entry ["example.b" "y"]]]
+           chart-entry-ids)))
+  (is (nil? (chart-panel (dependable-atom/atom {:cart []
+                                                :canvas-height 500
+                                                :version 0})))))
+
+(deftest test-chart-entries-show-the-full-var-label
+  (with-bindings (application/create-event-handling-state)
+    (let [var ["a.very.long.namespace.name" "a-very-long-var-name-that-does-not-fit"]
+          state-atom (dependable-atom/atom
+                      {:vars [var]
+                       :cart [var]
+                       :selected-var var
+                       :selected-index 0
+                       :tags [{:id 1 :label "a tag with a long label"}]
+                       :tag-associations {var #{1}}
+                       :namespace-colors {}
+                       :canvas-width 1000
+                       :canvas-height 700
+                       :chart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                       :version 0})
+          panel (chart-panel state-atom)
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls panel)
+                    1000 700)
+          text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
+                             (tree-seq map? :children laid-out))]
+      (testing "the full var name and namespace are shown"
+        (is (some #(= (second var) (:string %)) text-nodes))
+        (is (some #(= (first var) (:string %)) text-nodes)))
+      (testing "the tag is shown"
+        (is (some #(= "a tag with a long label" (:string %)) text-nodes))))))
 
 (deftest test-chart-panel-lists-the-cart-vars
   (let [cart-vars [["example.a" "x"] ["example.b" "y"]]
@@ -3170,32 +3249,6 @@
         (is (> (x-of [:clear-tab :group-layout]) 700))
         (is (> (x-of :close-filter-panel)
                (x-of [:clear-tab :group-layout])))))))
-
-(deftest test-chart-entries-fit-the-chart
-  (with-bindings (application/create-event-handling-state)
-    (let [var ["a.very.long.namespace.name" "a-very-long-var-name-that-does-not-fit"]
-          state-atom (dependable-atom/atom
-                      {:vars [var]
-                       :cart [var]
-                       :selected-var var
-                       :selected-index 0
-                       :namespace-colors {}
-                       :canvas-height 700
-                       :chart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
-                       :version 0})
-          panel (chart-panel state-atom)
-          laid-out (layout/layout-scene-graph
-                    (view-compiler/compile-view-calls panel)
-                    1000 700)
-          entries (filter (fn [node]
-                            (and (vector? (:local-id node))
-                                 (= :chart-entry (first (:local-id node)))))
-                          (tree-seq map? :children laid-out))]
-      (is (seq entries))
-      (is (every? (fn [entry]
-                    (and (<= (:width entry) 400)
-                         (<= (+ (:x entry) (:width entry)) 1000)))
-                  entries)))))
 
 (defn- spring-scene
   [state-atom]
