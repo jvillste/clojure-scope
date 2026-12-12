@@ -410,7 +410,7 @@
                        2
                        (arrow-head-coordinates from to))]})
 
-(declare restart-simulation! clear-var-selection! apply-group-layout!
+(declare clear-var-selection! apply-group-layout!
          current-group-layout-signature)
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
@@ -1815,34 +1815,6 @@
       (.setDaemon true)
       (.start))))
 
-(defn- restart-simulation!
-  [state-atom]
-  (let [{:keys [simulation-running? layout node-distance
-                front-segments position-lock]} @state-atom]
-    (when (and (not simulation-running?)
-               layout
-               (pos? (long (:node-count layout))))
-      (let [node-count (long (:node-count layout))
-            initial-positions (clodin-spring-layout/random-initial-positions node-count
-                                                                             node-distance)
-            target-segment (nth front-segments 0)]
-        (clodin-spring-layout/write-positions! layout initial-positions)
-        (locking position-lock
-          (copy-positions! (:positions layout) target-segment node-count))
-        (swap! state-atom
-               (fn [state]
-                 (-> state
-                     (assoc :front-index 0
-                            :positions-array nil
-                            :settled? false
-                            :simulation-running? true
-                            :simulation-error nil
-                            :simulation-token (Object.))
-                     (update :version inc))))
-        (start-simulation! layout state-atom node-distance
-                           simulation-total-iterations simulation-chunk-size
-                           (max 0.01 (* 0.001 node-distance)))))))
-
 (defn- label-mouse-event-handler
   [state-atom var _node event]
   ;; The click is handled only when the label is the target of the click, so
@@ -3075,7 +3047,6 @@
                             :group-layout-signature nil
                             :simulation-token (Object.)
                             :filter-panel-hidden? false
-                            :tag-list-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                             :scroll-state-atom (dependable-atom/atom
                                                 (centered-scroll initial-viewport-width initial-canvas-height
                                                                  (:width initial-content) (:height initial-content)))
