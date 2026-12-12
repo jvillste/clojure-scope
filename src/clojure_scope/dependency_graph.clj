@@ -1757,12 +1757,12 @@
   [state-atom]
   (let [{:keys [selected-var]} @state-atom
         source (source-code-for-var selected-var)]
-    (layouts/fill :down
-                  (tag/tag-list state-atom (small-spring-graph-font))
-                  (fill-available-area
-                   (layouts/box 10
-                                (visuals/rectangle-2 :fill-color [0.0 0.0 0.0 0.55]
-                                                     :corner-arc-radius 20)
+    (layouts/box 10
+                 (visuals/rectangle-2 :fill-color [0.0 0.0 0.0 0.55]
+                                      :corner-arc-radius 20)
+                 (layouts/fill :down
+                               (tag/tag-list state-atom (small-spring-graph-font))
+                               (fill-available-area
                                 (source-scroll-view
                                  (:source-scroll-state-atom @state-atom)
                                  (layouts/vertically-2 {}
@@ -1771,9 +1771,9 @@
                                                            (source-text row))
                                                          (when selected-var
                                                            (source-text (str "No source available for "
-                                                                             (var-label selected-var)))))))
-                                {:fill-width? true
-                                 :fill-height? true})))))
+                                                                             (var-label selected-var)))))))))
+                 {:fill-width? true
+                  :fill-height? true})))
 
 (deftest test-source-view-has-no-prompt-without-selection
   (let [state-atom (dependable-atom/atom
