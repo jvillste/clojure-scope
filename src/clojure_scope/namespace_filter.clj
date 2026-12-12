@@ -114,20 +114,44 @@
     (is (= #{"example.b"} (selected-namespaces @state-atom)))
     (is (= "example.b" (:selected-namespace @state-atom)))))
 
+(defn- select-all-namespaces!
+  "Selects all namespaces in the graph."
+  [state-atom]
+  (let [all-namespaces (set (namespaces (:vars @state-atom)))]
+    (update-selected-namespaces! state-atom (constantly all-namespaces))))
+
+(deftest test-select-all-namespaces
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "x"]
+                                                 ["example.b" "y"]]
+                                          :selected-namespaces #{"example.a"}
+                                          :selected-namespace "example.a"
+                                          :version 0})]
+    (select-all-namespaces! state-atom)
+    (is (= #{"example.a" "example.b"} (selected-namespaces @state-atom)))
+    (is (nil? (:selected-namespace @state-atom)))))
+
 (defn- namespace-chip-mouse-event-handler
   [state-atom namespace _node event]
   (let [clicked? (and (= :mouse-clicked (:type event))
                       (not= :going-down (:handling-phase event)))]
     (when clicked?
-      (if (chip/command-click? event)
+      (cond
+        (and (:shift event) (chip/command-click? event))
+        (select-all-namespaces! state-atom)
+
+        (chip/command-click? event)
         (toggle-namespace-filter! state-atom namespace)
+
+        :else
         (select-namespace! state-atom namespace)))
     (if clicked?
       :stop
       event)))
 
 (deftest test-namespace-chip-click-selects-the-namespace
-  (let [state-atom (dependable-atom/atom {:selected-index 1
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "x"]
+                                                 ["example.b" "y"]]
+                                          :selected-index 1
                                           :selected-var ["example.a" "x"]
                                           :selection-depth 1
                                           :version 0})
@@ -141,7 +165,13 @@
     (testing "a command click adds the namespace to the filter"
       (namespace-chip-mouse-event-handler state-atom "example.b" nil
                                           (assoc event :meta true))
-      (is (= #{"example.a" "example.b"} (selected-namespaces @state-atom))))))
+      (is (= #{"example.a" "example.b"} (selected-namespaces @state-atom)))
+      (is (nil? (:selected-namespace @state-atom))))
+    (testing "a shift command click selects all namespaces"
+      (namespace-chip-mouse-event-handler state-atom "example.a" nil
+                                          (assoc event :meta true :shift true))
+      (is (= #{"example.a" "example.b"} (selected-namespaces @state-atom)))
+      (is (nil? (:selected-namespace @state-atom))))))
 
 (defn- create-namespace-chip
   [state-atom namespace color selected? font]
@@ -154,8 +184,8 @@
 
 (defn namespace-filter-list
   "Returns the chips of the namespaces for filtering the graph. A plain click
-  selects only the namespace and a command click adds the namespace to the
-  selection."
+  selects only the namespace, a command click adds the namespace to the
+  selection and a shift command click selects all namespaces."
   [state-atom namespace-colors font]
   (let [{:keys [vars]} @state-atom
         selected (selected-namespaces @state-atom)]
