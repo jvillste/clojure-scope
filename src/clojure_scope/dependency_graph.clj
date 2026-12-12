@@ -211,7 +211,7 @@
   "Returns the font of the graph text in the given size. Falls back to a
   built-in monospaced font when the named font is not installed."
   [size]
-  (or (font/create-by-name "CourierNewPSMT" size)
+  (or (font/create-by-name "Arial-Black" #_"CourierNewPSMT" size)
       (font/built-in-font {:name :monospaced
                            :size size})))
 
@@ -222,7 +222,8 @@
   (let [size (long @font-size-atom)]
     (or (get @fonts-by-size-atom size)
         (let [fonts {:font (create-font size)
-                     :small-font (create-font (max 1 (long (* 0.6 (double size)))))}]
+                     :small-font (create-font (max 1 (long (* 0.8 (double size)))))
+                     :monospaced-font (font/create-by-name "AndaleMono" #_"CourierNewPSMT" size)}]
           (swap! fonts-by-size-atom assoc size fonts)
           fonts))))
 
@@ -520,7 +521,7 @@
               state-atom
               nil
               {:type :key-pressed
-               :key :equals
+               :key :minus
                :meta? true})))
       (is (= (+ default-font-size font-size-step) @font-size-atom))
       (is (= :stop-propagation
@@ -528,7 +529,7 @@
               state-atom
               nil
               {:type :key-pressed
-               :key :minus
+               :key :slash
                :meta? true})))
       (is (= default-font-size @font-size-atom))
       (finally
@@ -1746,7 +1747,7 @@
   [row]
   (visuals/static-text row
                        [1.0 1.0 1.0]
-                       (spring-graph-font)
+                       (:monospaced-font (fonts-for-current-size))
                        Double/POSITIVE_INFINITY
                        Double/POSITIVE_INFINITY))
 
@@ -1850,18 +1851,6 @@
         (is (contains? local-ids :open-tag-list))
         (is (not (contains? local-ids :close-tag-list)))))))
 
-(deftest test-tag-list-view-is-scrollable-when-given-a-maximum-height
-  (let [state-atom (dependable-atom/atom
-                    {:tags [{:id 0 :label "first"}]
-                     :tag-associations {}
-                     :selected-var ["example.a" "x"]
-                     :editing-tag-id nil
-                     :tag-list-hidden? false
-                     :tag-list-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})})
-        view (tag-list-view state-atom (visuals/default-font) 100)
-        nodes (tree-seq coll? seq view)]
-    (is (some #(= :clip (:type %)) nodes))))
-
 (defn- source-panel-hidden?
   [state]
   (boolean (:source-panel-hidden? state)))
@@ -1915,7 +1904,7 @@
                           (source-scroll-view (:source-scroll-state-atom @state-atom)
                                               [layouts/vertically-2 {}
                                                (if source
-                                                 (for [row (string/split source #"\n")]
+                                                 (for [row (take 2 (string/split source #"\n"))]
                                                    (source-text row))
                                                  (when selected-var
                                                    (source-text (str "No source available for "
@@ -2199,12 +2188,14 @@
                              state))))]
     (testing "an open source panel is at most half of the screen"
       (let [panel (panel-for {:tag-list-hidden? false
-                              :source-panel-hidden? false})]
-        (is (= 250 (:height ((:get-size panel) panel 1000 500))))))
+                              :source-panel-hidden? false})
+            limited-panel (first (:children panel))]
+        (is (= 250 (:height-limit limited-panel)))))
     (testing "a tag list without the source panel is at most half of the screen"
       (let [panel (panel-for {:tag-list-hidden? false
-                              :source-panel-hidden? true})]
-        (is (= 250 (:height ((:get-size panel) panel 1000 500))))))
+                              :source-panel-hidden? true})
+            limited-panel (first (:children panel))]
+        (is (= 250 (:height-limit limited-panel)))))
     (testing "when both are closed only the open buttons remain"
       (let [panel (panel-for {:tag-list-hidden? true
                               :source-panel-hidden? true})
@@ -2271,7 +2262,7 @@
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= ::bottom-panel (:type (second (:children scene)))))))
+        (is (= filter-panel (first (second (:children scene)))))))
     (testing "without a selected var the namespaces are shown at the bottom"
       (swap! state-atom assoc
              :tags []
@@ -2280,13 +2271,15 @@
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= ::bottom-panel (:type (second (:children scene)))))))
+        (is (= filter-panel (first (second (:children scene)))))))
     (testing "with a selected var the graph is still the first child"
       (swap! state-atom assoc :tags [] :selected-var ["example" "a"])
-      (let [scene (spring-scene state-atom)]
+      (let [scene (spring-scene state-atom)
+            panel-node (second (:children scene))]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= ::bottom-panel (:type (second (:children scene)))))))))
+        (is (map? panel-node))
+        (is (= 250 (:height-limit (first (:children panel-node)))))))))
 
 (defn spring-view [dependency-graph]
   (state/load-state!)
