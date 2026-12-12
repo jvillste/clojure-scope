@@ -224,7 +224,7 @@
     (or (get @fonts-by-size-atom size)
         (let [fonts {:font (create-font size)
                      :small-font (create-font (max 1 (long (* 0.8 (double size)))))
-                     :monospaced-font (font/create-by-name "AndaleMono" #_"CourierNewPSMT" size)}]
+                     :monospaced-font (font/create-by-name "AndaleMono" #_"CourierNewPSMT" (* 0.8 size))}]
           (swap! fonts-by-size-atom assoc size fonts)
           fonts))))
 
@@ -2991,6 +2991,33 @@
              (handler blocker {:type :mouse-moved
                                :handling-phase :on-target}))))))
 
+(def ^:private chart-maximum-entry-text-width 300)
+
+(defn- truncated-label
+  "Returns the label shortened with an ellipsis so that it fits the given
+  width."
+  [font label maximum-width]
+  (if (<= (font/width font label) maximum-width)
+    label
+    (let [ellipsis "..."
+          fits? (fn [length]
+                  (<= (font/width font (str (subs label 0 length) ellipsis))
+                      maximum-width))]
+      (loop [length (dec (count label))]
+        (cond
+          (fits? length) (str (subs label 0 length) ellipsis)
+          (zero? length) ellipsis
+          :else (recur (dec length)))))))
+
+(deftest test-truncated-label
+  (let [font (create-font 20)]
+    (is (= "short" (truncated-label font "short" 1000)))
+    (let [truncated (truncated-label font
+                                     "a-very-long-namespace/a-very-long-var-name"
+                                     100)]
+      (is (<= (font/width font truncated) 100))
+      (is (string/ends-with? truncated "...")))))
+
 (defn- chart-entry
   [state-atom var font]
   (chip/node [:chart-entry var]
@@ -2998,7 +3025,11 @@
                   (var-namespace var)
                   [0.4 0.4 0.6])
              (= var (:selected-var @state-atom))
-             (chip/text (var-label var) chip/text-color font)
+             (chip/text (truncated-label font
+                                         (var-label var)
+                                         chart-maximum-entry-text-width)
+                        chip/text-color
+                        font)
              (fn [_node event]
                (if (= :mouse-clicked (:type event))
                  (do
@@ -3013,15 +3044,21 @@
                                           :selected-index 0
                                           :namespace-colors {}
                                           :version 0})
-        entry (chart-entry state-atom ["example.a" "y"] (visuals/default-font))]
+        entry (chart-entry state-atom ["example.a" "y"] (create-font 20))]
     (is (= [:chart-entry ["example.a" "y"]] (:local-id entry)))
     (is (= :stop ((:mouse-event-handler entry) entry {:type :mouse-clicked})))
     (is (= ["example.a" "y"] (:selected-var @state-atom)))
     (is (= 1 (:selected-index @state-atom)))))
 
+(defn- chart-scroll-state-atom
+  [state]
+  (or (:chart-scroll-state-atom state)
+      (dependable-atom/atom {:x 0 :y 0})))
+
 (defn- chart-panel
   "Returns the chart that lists the vars in the cart on the right edge of the
-  graph. The active var is highlighted and clicking a var makes it active."
+  graph. The active var is highlighted and clicking a var makes it active. The
+  chart scrolls when the cart does not fit on the screen."
   [state-atom]
   (let [state @state-atom
         vars (:cart state)]
@@ -3031,10 +3068,12 @@
                (layouts/with-maximum-size
                  400 (/ (:canvas-height state) 2)
                  (panel-box
-                  (layouts/vertically-2 {}
-                                        (map (fn [var]
-                                               [chart-entry state-atom var (small-spring-graph-font)])
-                                             vars)))))
+                  (source-scroll-view
+                   (chart-scroll-state-atom state)
+                   (layouts/vertically-2 {}
+                                         (map (fn [var]
+                                                [chart-entry state-atom var (small-spring-graph-font)])
+                                              vars))))))
               :z 1)))))
 
 (deftest test-chart-panel-lists-the-cart-vars
@@ -3089,6 +3128,32 @@
         (is (> (x-of [:clear-tab :group-layout]) 700))
         (is (> (x-of :close-filter-panel)
                (x-of [:clear-tab :group-layout])))))))
+
+(deftest test-chart-entries-fit-the-chart
+  (with-bindings (application/create-event-handling-state)
+    (let [var ["a.very.long.namespace.name" "a-very-long-var-name-that-does-not-fit"]
+          state-atom (dependable-atom/atom
+                      {:vars [var]
+                       :cart [var]
+                       :selected-var var
+                       :selected-index 0
+                       :namespace-colors {}
+                       :canvas-height 700
+                       :chart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                       :version 0})
+          panel (chart-panel state-atom)
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls panel)
+                    1000 700)
+          entries (filter (fn [node]
+                            (and (vector? (:local-id node))
+                                 (= :chart-entry (first (:local-id node)))))
+                          (tree-seq map? :children laid-out))]
+      (is (seq entries))
+      (is (every? (fn [entry]
+                    (and (<= (:width entry) 400)
+                         (<= (+ (:x entry) (:width entry)) 1000)))
+                  entries)))))
 
 (defn- spring-scene
   [state-atom]
@@ -3240,6 +3305,7 @@
                                                 (centered-scroll initial-viewport-width initial-canvas-height
                                                                  (:width initial-content) (:height initial-content)))
                             :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                            :chart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                             :last-window-width initial-viewport-width
                             :last-window-height initial-viewport-height
                             :canvas-width initial-viewport-width
