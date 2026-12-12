@@ -1115,21 +1115,19 @@
              (node-label-color (dissoc state :cart) 1))))))
 
 (defn- with-cart
-  "Returns the state with the given cart and active var. The selected var tab
-  is activated when there is an active var."
+  "Returns the state with the given cart and active var. The open tab is kept
+  open."
   [state cart active-var]
   (-> state
       (assoc :cart (vec cart)
              :selected-var active-var
              :selected-index (when active-var
                                (var-index state active-var)))
-      (cond-> (some? active-var)
-        (assoc :active-tab :source))
       (update :version inc)))
 
 (defn- select-var!
-  "Selects only the var and shows its tags and source code in the selected var
-  tab."
+  "Selects only the var. The source and tags tabs become available but the
+  currently open tab is kept open."
   [state-atom var]
   (swap! state-atom
          (fn [state]
@@ -1138,12 +1136,13 @@
 
 (deftest test-select-var
   (let [state-atom (dependable-atom/atom {:vars [:a :b]
+                                          :active-tab :filters
                                           :version 0})]
     (select-var! state-atom :b)
     (is (= {:cart [:b]
             :selected-var :b
             :selected-index 1
-            :active-tab :source}
+            :active-tab :filters}
            (select-keys @state-atom [:cart
                                      :selected-var
                                      :selected-index
@@ -1242,8 +1241,7 @@
            (fn [state]
              (-> state
                  (assoc :selected-var var
-                        :selected-index (var-index state var)
-                        :active-tab :source)
+                        :selected-index (var-index state var))
                  (update :version inc))))
     (reset-source-scroll! @state-atom)))
 
@@ -1978,6 +1976,7 @@
 (deftest test-label-click-selects-the-var
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
+                                          :active-tab :group-layout
                                           :vars [:a :b]
                                           :version 0})]
     (is (= :stop
@@ -1986,8 +1985,12 @@
     (is (= {:cart [:a]
             :selected-index 0
             :selected-var :a
-            :active-tab :source}
+            :active-tab :group-layout}
            (select-keys @state-atom [:cart :selected-index :selected-var :active-tab])))
+    (testing "selecting a var does not change the open tab"
+      (swap! state-atom assoc :active-tab :cart)
+      (label-mouse-event-handler state-atom :a nil {:type :mouse-clicked})
+      (is (= :cart (:active-tab @state-atom))))
     (label-mouse-event-handler state-atom :b nil {:type :mouse-clicked})
     (is (= {:cart [:b]
             :selected-index 1
@@ -2003,7 +2006,8 @@
     (is (nil? (:selected-index @state-atom)))
     (is (nil? (:selected-var @state-atom)))
     (is (= [] (:cart @state-atom)))
-    (is (= :group-layout (:active-tab @state-atom)))))
+    (testing "clearing the selection keeps a tab that is still available open"
+      (is (= :cart (:active-tab @state-atom))))))
 
 (defn- text [text color font]
   (visuals/static-text text
