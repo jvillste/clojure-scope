@@ -1888,12 +1888,12 @@
     (layouts/superimpose graph-scene
                          (cond
                            (:selected-var state)
-                           (bottom-panel (quot (:canvas-height state) 2)
-                                         (source-view state-atom))
+                           [bottom-panel (quot (:canvas-height state) 2)
+                            (source-view state-atom)]
 
                            (or (seq (:tags state))
                                (seq (:vars state)))
-                           (filter-panel state-atom)))))
+                           [filter-panel state-atom]))))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
   (let [state-atom (dependable-atom/atom
