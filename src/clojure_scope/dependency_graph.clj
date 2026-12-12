@@ -1755,6 +1755,103 @@
     (is (= 1 (count (:rows text-node))))
     (is (not (contains? text-node :adapt-to-space)))))
 
+(declare right-aligned)
+
+(def ^:private panel-toggle-button-color [0.4 0.4 0.4])
+
+(defn- panel-toggle-button
+  [state-atom hidden? toggle! open-local-id close-local-id font]
+  (chip/node (if hidden? open-local-id close-local-id)
+             panel-toggle-button-color
+             false
+             (chip/text (if hidden? "open" "close") chip/text-color font)
+             (fn [_node event]
+               (if (and (= :mouse-clicked (:type event))
+                        (not= :going-down (:handling-phase event)))
+                 (do
+                   (toggle! state-atom)
+                   :stop)
+                 event))))
+
+(defn- tag-list-hidden?
+  [state]
+  (boolean (:tag-list-hidden? state)))
+
+(defn- set-tag-list-hidden!
+  [state-atom hidden?]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc :tag-list-hidden? hidden?)
+               (update :version inc)))))
+
+(defn- toggle-tag-list!
+  [state-atom]
+  (set-tag-list-hidden! state-atom
+                        (not (tag-list-hidden? @state-atom))))
+
+(defn- tag-list-toggle-button
+  [state-atom font]
+  (panel-toggle-button state-atom
+                       (tag-list-hidden? @state-atom)
+                       toggle-tag-list!
+                       :open-tag-list
+                       :close-tag-list
+                       font))
+
+(defn- tag-list-view
+  [state-atom font]
+  (if (tag-list-hidden? @state-atom)
+    (right-aligned (tag-list-toggle-button state-atom font))
+    (layouts/superimpose
+     (tag/tag-list state-atom font)
+     (right-aligned (tag-list-toggle-button state-atom font)))))
+
+(deftest test-toggle-tag-list
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (toggle-tag-list! state-atom)
+    (is (true? (tag-list-hidden? @state-atom)))
+    (is (= 1 (:version @state-atom)))
+    (toggle-tag-list! state-atom)
+    (is (false? (tag-list-hidden? @state-atom)))
+    (is (= 2 (:version @state-atom)))))
+
+(deftest test-tag-list-toggle-button-toggles-the-list
+  (let [state-atom (dependable-atom/atom {:version 0})
+        button (tag-list-toggle-button state-atom (visuals/default-font))
+        click-event {:type :mouse-clicked
+                     :handling-phase :on-target}]
+    (is (= :stop ((:mouse-event-handler button) button click-event)))
+    (is (true? (tag-list-hidden? @state-atom)))
+    ((:mouse-event-handler button) button click-event)
+    (is (false? (tag-list-hidden? @state-atom)))))
+
+(deftest test-tag-list-view-hides-the-tags-when-closed
+  (let [view-for (fn [hidden?]
+                   (tag-list-view
+                    (dependable-atom/atom
+                     {:tags [{:id 0 :label "first"}]
+                      :tag-associations {}
+                      :selected-var ["example.a" "x"]
+                      :editing-tag-id nil
+                      :tag-list-hidden? hidden?})
+                    (visuals/default-font)))
+        local-ids (fn [view]
+                    (set (keep :local-id
+                               (filter map? (tree-seq coll? seq view)))))]
+    (testing "the open list has a close button and the tag list"
+      (let [view (view-for false)
+            local-ids (local-ids view)]
+        (is (= 2 (count (:children view))))
+        (is (contains? local-ids :close-tag-list))
+        (is (not (contains? local-ids :open-tag-list)))))
+    (testing "the hidden list has only the open button"
+      (let [view (view-for true)
+            local-ids (local-ids view)]
+        (is (= 1 (count (:children view))))
+        (is (contains? local-ids :open-tag-list))
+        (is (not (contains? local-ids :close-tag-list)))))))
+
 (defn- source-view
   [state-atom]
   (let [{:keys [selected-var]} @state-atom
@@ -1763,7 +1860,7 @@
                  (visuals/rectangle-2 :fill-color panel-background-color
                                       :corner-arc-radius 20)
                  (layouts/fill :down
-                               (tag/tag-list state-atom (small-spring-graph-font))
+                               (tag-list-view state-atom (small-spring-graph-font))
                                (fill-available-area
                                 (source-scroll-view
                                  (:source-scroll-state-atom @state-atom)
@@ -1865,22 +1962,14 @@
     (is (false? (filter-panel-hidden? @state-atom)))
     (is (= 2 (:version @state-atom)))))
 
-(def ^:private filter-panel-button-color [0.4 0.4 0.4])
-
 (defn- filter-panel-toggle-button
   [state-atom font]
-  (let [hidden? (filter-panel-hidden? @state-atom)]
-    (chip/node (if hidden? :open-filter-panel :close-filter-panel)
-               filter-panel-button-color
-               false
-               (chip/text (if hidden? "open" "close") chip/text-color font)
-               (fn [_node event]
-                 (if (and (= :mouse-clicked (:type event))
-                          (not= :going-down (:handling-phase event)))
-                   (do
-                     (toggle-filter-panel! state-atom)
-                     :stop)
-                   event)))))
+  (panel-toggle-button state-atom
+                       (filter-panel-hidden? @state-atom)
+                       toggle-filter-panel!
+                       :open-filter-panel
+                       :close-filter-panel
+                       font))
 
 (deftest test-filter-panel-toggle-button-toggles-the-panel
   (let [state-atom (dependable-atom/atom {:version 0})
@@ -2108,6 +2197,7 @@
                             :selected-namespace nil
                             :selected-namespaces #{}
                             :filter-panel-hidden? false
+                            :tag-list-hidden? false
                             :scroll-state-atom (dependable-atom/atom
                                                 (centered-scroll initial-viewport-width initial-canvas-height
                                                                  (:width initial-content) (:height initial-content)))
