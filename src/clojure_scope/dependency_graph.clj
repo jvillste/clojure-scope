@@ -1617,7 +1617,9 @@
                       [(:local-x event) (:local-y event)])
         state @state-atom]
     (cond
-      (and (= :mouse-pressed (:type event)) local-point)
+      (and (= :mouse-pressed (:type event))
+           local-point
+           (not= :going-down (:handling-phase event)))
       (do
         (swap! state-atom assoc
                :drag-start local-point
@@ -2877,16 +2879,35 @@
 
 (defn- mouse-event-blocker
   "Returns the node with a mouse event handler that stops the mouse events that
-  are not handled by its children."
+  are not handled by its children. The going down phase is not stopped so that
+  a child can be the target of the event."
   [node]
   (assoc node :mouse-event-handler
          (fn [_node event]
-           (if (contains? #{:mouse-clicked
-                            :mouse-wheel-rotated
-                            :mouse-pressed}
-                          (:type event))
+           (if (and (contains? #{:mouse-clicked
+                                 :mouse-wheel-rotated
+                                 :mouse-pressed}
+                               (:type event))
+                    (not= :going-down (:handling-phase event)))
              :stop
              event))))
+
+(deftest test-mouse-event-blocker
+  (let [blocker (mouse-event-blocker {:type :test})
+        handler (:mouse-event-handler blocker)]
+    (testing "does not stop the going down phase"
+      (is (= {:type :mouse-clicked :handling-phase :going-down}
+             (handler blocker {:type :mouse-clicked
+                               :handling-phase :going-down}))))
+    (testing "stops clicks that are not handled by a child"
+      (is (= :stop (handler blocker {:type :mouse-clicked
+                                     :handling-phase :on-target})))
+      (is (= :stop (handler blocker {:type :mouse-pressed
+                                     :handling-phase :on-target}))))
+    (testing "lets other events through"
+      (is (= {:type :mouse-moved :handling-phase :on-target}
+             (handler blocker {:type :mouse-moved
+                               :handling-phase :on-target}))))))
 
 (defn- chart-entry
   [state-atom var font]
