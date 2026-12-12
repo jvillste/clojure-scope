@@ -426,12 +426,10 @@
          (not (:is-auto-repeat event))
          (not (:handled? event)))
     (do
-      (let [state @state-atom
-            signature (when (:group-layout? state)
-                        (current-group-layout-signature state))]
-        (if signature
-          (apply-group-layout! state-atom signature)
-          (restart-simulation! state-atom)))
+      (if (:group-layout? @state-atom)
+        (apply-group-layout! state-atom
+                             (current-group-layout-signature @state-atom))
+        (restart-simulation! state-atom))
       event)
 
     (and (= :key-pressed (:type event))
@@ -548,6 +546,27 @@
                                                  {:type :key-pressed
                                                   :key :space
                                                   :handled? true}))))))
+
+(deftest test-space-generates-the-monolithic-layout-without-a-group-selection
+  (let [state-atom (dependable-atom/atom
+                    {:vars [["example.a" "x"] ["example.b" "y"]]
+                     :edges [[0 1]]
+                     :tags []
+                     :tag-associations {}
+                     :node-distance 10
+                     :canvas-width 1000
+                     :canvas-height 1000
+                     :scale 1.0
+                     :position-lock (Object.)
+                     :simulation-token (Object.)
+                     :group-layout? true
+                     :version 0})]
+    (spring-view-keyboard-event-handler state-atom
+                                        nil
+                                        {:type :key-pressed
+                                         :key :space})
+    (is (= [:monolithic] (:group-layout-signature @state-atom)))
+    (is (= 4 (count (:positions-array @state-atom))))))
 
 (declare anchored-zoom zoom-factor current-position-array)
 
@@ -987,39 +1006,82 @@
 (def ^:private group-layout-button-color [0.5 0.35 0.65])
 
 (defn- current-group-layout-signature
-  "Returns the selection that determines the grouping, or nil when nothing
-  that can be grouped is selected."
+  "Returns the selected groups that determine the layout. The signature changes
+  when the selected namespaces or tags change, so that the layout is then
+  generated from scratch for the selected groups. Without a group selection the
+  signature is [:monolithic]."
   [state]
-  (cond
-    (seq (namespace-filter/selected-namespaces state))
-    [:namespace]
+  (let [selected-namespaces (vec (sort (namespace-filter/selected-namespaces state)))
+        selected-tag-ids (vec (sort (tag/selected-tag-ids state)))]
+    (cond
+      (seq selected-namespaces)
+      [:namespace selected-namespaces]
 
-    (:selected-tag-id state)
-    [:tag (:selected-tag-id state)]
+      (seq selected-tag-ids)
+      [:tag selected-tag-ids]
 
-    :else
-    nil))
+      :else
+      [:monolithic])))
 
 (deftest test-current-group-layout-signature
-  (is (= [:namespace]
+  (is (= [:namespace ["example.a"]]
          (current-group-layout-signature {:selected-namespaces #{"example.a"}})))
-  (is (= [:tag 3]
+  (is (= [:namespace ["example.a" "example.b"]]
+         (current-group-layout-signature
+          {:selected-namespaces #{"example.b" "example.a"}})))
+  (is (= [:tag [3]]
          (current-group-layout-signature {:selected-tag-id 3})))
-  (is (nil? (current-group-layout-signature {}))))
+  (is (= [:tag [1 2]]
+         (current-group-layout-signature {:selected-tag-ids #{2 1}})))
+  (is (= [:monolithic] (current-group-layout-signature {})))
+  (is (= [:monolithic]
+         (current-group-layout-signature
+          {:selected-index 0 :selection-depth 0}))))
 
 (defn- groups-for-state
+  "Returns the group of every var. Without a group selection every var belongs
+  to the same group, which makes the group layout a monolithic layout."
   [state]
   (let [selected-namespaces (namespace-filter/selected-namespaces state)
-        selected-tag-id (:selected-tag-id state)]
+        selected-tag-ids (tag/selected-tag-ids state)]
     (cond
       (seq selected-namespaces)
       (group-layout/namespace-groups (:vars state))
 
-      selected-tag-id
-      (group-layout/tag-groups (:vars state)
-                               (:tag-associations state)
-                               (:tags state)
-                               selected-tag-id))))
+      (seq selected-tag-ids)
+      (group-layout/tag-groups-for-tag-ids (:vars state)
+                                           (:tag-associations state)
+                                           (:tags state)
+                                           selected-tag-ids)
+
+      :else
+      (vec (repeat (count (:vars state)) :monolithic)))))
+
+(deftest test-groups-for-state
+  (let [vars [["example.a" "x"] ["example.b" "y"]]]
+    (testing "the vars are grouped by namespace when namespaces are selected"
+      (is (= ["example.a" "example.b"]
+             (groups-for-state {:vars vars
+                                :selected-namespaces #{"example.a"}}))))
+    (testing "the vars are grouped by tag when a tag is selected"
+      (is (= [1 :ungrouped]
+             (groups-for-state {:vars vars
+                                :tag-associations {["example.a" "x"] #{1}}
+                                :tags [{:id 1 :label "one"}]
+                                :selected-tag-id 1}))))
+    (testing "the vars are grouped by the selected tags"
+      (is (= [1 2]
+             (groups-for-state {:vars vars
+                                :tag-associations {["example.a" "x"] #{1}
+                                                   ["example.b" "y"] #{2}}
+                                :tags [{:id 1 :label "one"}
+                                       {:id 2 :label "two"}]
+                                :selected-tag-ids #{1 2}}))))
+    (testing "all vars belong to the same group when nothing is selected"
+      (is (= [:monolithic :monolithic]
+             (groups-for-state {:vars vars}))))
+    (testing "an empty graph has no groups"
+      (is (= [] (groups-for-state {:vars []}))))))
 
 (defn- interleaved-positions
   [positions]
@@ -1030,38 +1092,108 @@
          (vec (interleaved-positions [[1.0 2.0] [3.0 4.0]]))))
   (is (= [] (vec (interleaved-positions [])))))
 
+(defn- positions-centroid
+  "Returns the middle point of the positions."
+  [positions]
+  (if (empty? positions)
+    [0.0 0.0]
+    (let [node-count (count positions)]
+      [(/ (reduce + (map first positions)) node-count)
+       (/ (reduce + (map second positions)) node-count)])))
+
+(deftest test-positions-centroid
+  (is (= [2.0 3.0] (positions-centroid [[1.0 1.0] [3.0 5.0]])))
+  (is (= [0.0 0.0] (positions-centroid []))))
+
+(defn- layout-node-indices
+  "Returns the indices of the nodes that belong to the selected groups. Only
+  these nodes are laid out. Without a group selection every node belongs to the
+  only group."
+  [state]
+  (if (or (seq (namespace-filter/selected-namespaces state))
+          (seq (tag/selected-tag-ids state)))
+    (vec (sort (visible-node-indices-for-filters state)))
+    (vec (range (count (:vars state))))))
+
+(deftest test-layout-node-indices
+  (let [vars [["example.a" "x"] ["example.b" "y"] ["example.a" "z"]]
+        base {:vars vars
+              :node-count 3
+              :edges []
+              :tags [{:id 1 :label "one"}]
+              :tag-associations {["example.a" "x"] #{1}}}]
+    (testing "every node belongs to the layout without a group selection"
+      (is (= [0 1 2] (layout-node-indices base))))
+    (testing "only the nodes of the selected namespaces are laid out"
+      (is (= [0 2]
+             (layout-node-indices
+              (assoc base :selected-namespaces #{"example.a"})))))
+    (testing "only the nodes of the selected tags are laid out"
+      (is (= [0]
+             (layout-node-indices
+              (assoc base :selected-tag-ids #{1})))))))
+
+(defn- local-edges
+  "Returns the edges between the given node indices, with the indices mapped to
+  the positions in the node indices vector."
+  [edges node-indices]
+  (let [local-index-by-node-index (zipmap node-indices (range))]
+    (vec (keep (fn [[from-index to-index]]
+                 (when (and (contains? local-index-by-node-index from-index)
+                            (contains? local-index-by-node-index to-index))
+                   [(local-index-by-node-index from-index)
+                    (local-index-by-node-index to-index)]))
+               edges))))
+
+(deftest test-local-edges
+  (is (= [[0 1]] (local-edges [[0 2] [2 1] [3 3]] [2 1])))
+  (is (= [] (local-edges [[0 1]] []))))
+
 (defn- apply-group-layout!
-  "Lays the graph out in groups and stores the result as the settled
-  positions. Cancels a running monolithic simulation."
+  "Lays the groups selected for the layout out from scratch and stores the
+  result as the settled positions. Only the nodes of the selected groups are
+  laid out. Without a group selection every node is in the same group, which
+  produces the regular monolithic layout. Cancels a running simulation."
   [state-atom signature]
   (let [state @state-atom
-        groups (groups-for-state state)]
-    (when groups
-      (let [node-count (count (:vars state))
-            positions (group-layout/group-layout-positions node-count
-                                                           (:edges state)
-                                                           groups
-                                                           (:node-distance state))
-            positions-array (interleaved-positions positions)
-            canvas-width (:canvas-width state)
-            canvas-height (:canvas-height state)
-            {content-width :width content-height :height}
-            (graph-content-transform canvas-width canvas-height
-                                     positions-array node-count (:scale state))]
-        (when-let [scroll-state-atom (:scroll-state-atom state)]
-          (reset! scroll-state-atom
-                  (centered-scroll canvas-width canvas-height
-                                   content-width content-height)))
-        (swap! state-atom
-               (fn [state]
-                 (-> state
-                     (assoc :positions-array positions-array
-                            :group-layout-signature signature
-                            :group-layout? true
-                            :settled? true
-                            :simulation-running? false
-                            :simulation-token (Object.))
-                     (update :version inc))))))))
+        node-count (count (:vars state))
+        node-indices (layout-node-indices state)
+        groups (groups-for-state state)
+        positions (group-layout/group-layout-positions
+                   (count node-indices)
+                   (local-edges (:edges state) node-indices)
+                   (mapv groups node-indices)
+                   (:node-distance state))
+        [centroid-x centroid-y] (positions-centroid positions)
+        positions-by-node-index (zipmap node-indices positions)
+        positions-array (float-array
+                         (mapcat (fn [node-index]
+                                   (let [[x y] (get positions-by-node-index
+                                                    node-index
+                                                    [centroid-x centroid-y])]
+                                     [x y]))
+                                 (range node-count)))
+        canvas-width (:canvas-width state)
+        canvas-height (:canvas-height state)
+        {content-width :width content-height :height}
+        (graph-content-transform canvas-width canvas-height
+                                 (interleaved-positions positions)
+                                 (count node-indices)
+                                 (:scale state))]
+    (when-let [scroll-state-atom (:scroll-state-atom state)]
+      (reset! scroll-state-atom
+              (centered-scroll canvas-width canvas-height
+                               content-width content-height)))
+    (swap! state-atom
+           (fn [state]
+             (-> state
+                 (assoc :positions-array positions-array
+                        :group-layout-signature signature
+                        :group-layout? true
+                        :settled? true
+                        :simulation-running? false
+                        :simulation-token (Object.))
+                 (update :version inc))))))
 
 (deftest test-apply-group-layout!
   (let [state-atom (dependable-atom/atom
@@ -1078,22 +1210,70 @@
                      :simulation-token (Object.)
                      :group-layout? true
                      :version 0})]
-    (apply-group-layout! state-atom [:namespace])
+    (apply-group-layout! state-atom [:namespace ["example.a"]])
     (let [state @state-atom]
       (is (= 6 (count (:positions-array state))))
       (is (true? (:settled? state)))
       (is (false? (:simulation-running? state)))
-      (is (= [:namespace] (:group-layout-signature state))))))
+      (is (= [:namespace ["example.a"]] (:group-layout-signature state))))))
 
-(deftest test-apply-group-layout-does-nothing-without-a-grouping-selection
-  (let [state-atom (dependable-atom/atom {:vars [["example.a" "x"]]
-                                          :edges []
-                                          :tags []
-                                          :tag-associations {}
-                                          :node-distance 10
-                                          :version 0})]
-    (apply-group-layout! state-atom nil)
-    (is (nil? (:positions-array @state-atom)))))
+(deftest test-apply-group-layout-lays-out-only-the-selected-groups
+  (let [state-atom (dependable-atom/atom
+                    {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+                     :edges [[0 1] [1 2]]
+                     :tags []
+                     :tag-associations {}
+                     :selected-namespaces #{"example.a"}
+                     :node-distance 10
+                     :canvas-width 1000
+                     :canvas-height 1000
+                     :scale 1.0
+                     :position-lock (Object.)
+                     :simulation-token (Object.)
+                     :group-layout? true
+                     :version 0})]
+    (apply-group-layout! state-atom [:namespace ["example.a"]])
+    (let [positions (:positions-array @state-atom)
+          node-position (fn [node-index]
+                          [(aget positions (int (* 2 node-index)))
+                           (aget positions (int (inc (* 2 node-index))))])
+          [first-x first-y] (node-position 0)
+          [second-x second-y] (node-position 1)
+          [other-x other-y] (node-position 2)]
+      (testing "the nodes of the selected namespace are laid out"
+        (is (every? (fn [coordinate]
+                      (Double/isFinite (double coordinate)))
+                    [first-x first-y second-x second-y])))
+      (testing "the node of the unselected namespace sits at the middle of the selected nodes"
+        (is (< (Math/abs (- (double other-x)
+                            (/ (+ (double first-x) (double second-x)) 2.0)))
+               1.0e-4))
+        (is (< (Math/abs (- (double other-y)
+                            (/ (+ (double first-y) (double second-y)) 2.0)))
+               1.0e-4))))))
+
+(deftest test-apply-group-layout-generates-the-monolithic-layout-without-a-group-selection
+  (let [state-atom (dependable-atom/atom
+                    {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+                     :edges [[0 1] [1 2]]
+                     :tags []
+                     :tag-associations {}
+                     :node-distance 10
+                     :canvas-width 1000
+                     :canvas-height 1000
+                     :scale 1.0
+                     :position-lock (Object.)
+                     :simulation-token (Object.)
+                     :group-layout? true
+                     :version 0})]
+    (apply-group-layout! state-atom
+                         (current-group-layout-signature @state-atom))
+    (let [state @state-atom]
+      (is (= 6 (count (:positions-array state))))
+      (is (every? (fn [coordinate]
+                    (Double/isFinite (double coordinate)))
+                  (:positions-array state)))
+      (is (= [:monolithic] (:group-layout-signature state))))))
 
 (defn- set-group-layout!
   [state-atom enabled?]
@@ -1904,7 +2084,7 @@
                           (source-scroll-view (:source-scroll-state-atom @state-atom)
                                               [layouts/vertically-2 {}
                                                (if source
-                                                 (for [row (take 2 (string/split source #"\n"))]
+                                                 (for [row (string/split source #"\n")]
                                                    (source-text row))
                                                  (when selected-var
                                                    (source-text (str "No source available for "
@@ -2378,8 +2558,11 @@
           (when (:group-layout? @state-atom)
             (let [state @state-atom
                   signature (current-group-layout-signature state)]
-              (when (and signature
-                         (not= signature (:group-layout-signature state)))
+              ;; Generate the layout from scratch whenever the selection that
+              ;; determines the grouping changes. Without a group selection
+              ;; the signature is [:monolithic] and this generates the
+              ;; regular monolithic layout.
+              (when (not= signature (:group-layout-signature state))
                 (apply-group-layout! state-atom signature))))
           (spring-scene state-atom)))
       {::state-atom state-atom})))

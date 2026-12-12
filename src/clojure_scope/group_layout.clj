@@ -56,17 +56,34 @@
     (testing "returns nothing for an unknown tag"
       (is (= [] (leaf-tags-below tags 9))))))
 
+(defn- leaf-tag-ids-below
+  "Returns the ids of the leaf tags below any of the parent tags."
+  [tags parent-tag-ids]
+  (into #{}
+        (map :id)
+        (mapcat (fn [parent-tag-id]
+                  (leaf-tags-below tags parent-tag-id))
+                parent-tag-ids)))
+
+(defn tag-groups-for-tag-ids
+  "Returns the group of every var. The groups are the leaf tags below the
+  parent tags. A var that belongs to many groups is put in the one with the
+  smallest id. A var that does not belong to any group is put in the
+  :ungrouped group."
+  [vars tag-associations tags parent-tag-ids]
+  (let [leaf-tag-ids (leaf-tag-ids-below tags parent-tag-ids)]
+    (mapv (fn [var]
+            (or (first (sort (filter leaf-tag-ids (get tag-associations var #{}))))
+                :ungrouped))
+          vars)))
+
 (defn tag-groups
   "Returns the group of every var. The groups are the leaf tags below the
   parent tag. A var that belongs to many groups is put in the one with the
   smallest id. A var that does not belong to any group is put in the
   :ungrouped group."
   [vars tag-associations tags parent-tag-id]
-  (let [leaf-tag-ids (set (map :id (leaf-tags-below tags parent-tag-id)))]
-    (mapv (fn [var]
-            (or (first (sort (filter leaf-tag-ids (get tag-associations var #{}))))
-                :ungrouped))
-          vars)))
+  (tag-groups-for-tag-ids vars tag-associations tags [parent-tag-id]))
 
 (deftest test-tag-groups
   (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"] ["example.b" "w"]]
@@ -79,6 +96,29 @@
                           ["example.b" "w"] #{}}]
     (is (= [1 1 :ungrouped :ungrouped]
            (tag-groups vars tag-associations tags 0)))))
+
+(deftest test-tag-groups-for-tag-ids
+  (let [vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+        tags [{:id 0 :label "first parent"}
+              {:id 1 :label "first leaf" :parent-tag-ids #{0}}
+              {:id 2 :label "second parent"}
+              {:id 3 :label "second leaf" :parent-tag-ids #{2}}]
+        tag-associations {["example.a" "x"] #{1}
+                          ["example.a" "y"] #{3}
+                          ["example.b" "z"] #{}}]
+    (testing "groups the leaves below every parent tag"
+      (is (= [1 3 :ungrouped]
+             (tag-groups-for-tag-ids vars tag-associations tags [0 2]))))
+    (testing "a var is in the group with the smallest id"
+      (is (= [1 1 :ungrouped]
+             (tag-groups-for-tag-ids
+              vars
+              (assoc tag-associations ["example.a" "y"] #{1 3})
+              tags
+              [0 2]))))
+    (testing "has no groups without parent tags"
+      (is (= [:ungrouped :ungrouped :ungrouped]
+             (tag-groups-for-tag-ids vars tag-associations tags []))))))
 
 (defn- neighbours
   [node-count edges]
