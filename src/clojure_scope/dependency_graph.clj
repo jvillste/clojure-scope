@@ -207,7 +207,6 @@
                                               (->> (:var-definitions analysis)
                                                    (map clojure-scope/var-definition-to-var)))))
 
-
 (defn- create-font
   "Returns the font of the graph text in the given size. Falls back to a
   built-in monospaced font when the named font is not installed."
@@ -1840,6 +1839,59 @@
 
 (def ^:private minimum-tag-filter-panel-height 90)
 
+(defn- filter-panel-hidden?
+  [state]
+  (boolean (:filter-panel-hidden? state)))
+
+(defn- set-filter-panel-hidden!
+  [state-atom hidden?]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc :filter-panel-hidden? hidden?)
+               (update :version inc)))))
+
+(defn- toggle-filter-panel!
+  [state-atom]
+  (set-filter-panel-hidden! state-atom
+                            (not (filter-panel-hidden? @state-atom))))
+
+(deftest test-toggle-filter-panel
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (toggle-filter-panel! state-atom)
+    (is (true? (filter-panel-hidden? @state-atom)))
+    (is (= 1 (:version @state-atom)))
+    (toggle-filter-panel! state-atom)
+    (is (false? (filter-panel-hidden? @state-atom)))
+    (is (= 2 (:version @state-atom)))))
+
+(def ^:private filter-panel-button-color [0.4 0.4 0.4])
+
+(defn- filter-panel-toggle-button
+  [state-atom font]
+  (let [hidden? (filter-panel-hidden? @state-atom)]
+    (chip/node (if hidden? :open-filter-panel :close-filter-panel)
+               filter-panel-button-color
+               false
+               (chip/text (if hidden? "open" "close") chip/text-color font)
+               (fn [_node event]
+                 (if (and (= :mouse-clicked (:type event))
+                          (not= :going-down (:handling-phase event)))
+                   (do
+                     (toggle-filter-panel! state-atom)
+                     :stop)
+                   event)))))
+
+(deftest test-filter-panel-toggle-button-toggles-the-panel
+  (let [state-atom (dependable-atom/atom {:version 0})
+        button (filter-panel-toggle-button state-atom (visuals/default-font))
+        click-event {:type :mouse-clicked
+                     :handling-phase :on-target}]
+    (is (= :stop ((:mouse-event-handler button) button click-event)))
+    (is (true? (filter-panel-hidden? @state-atom)))
+    ((:mouse-event-handler button) button click-event)
+    (is (false? (filter-panel-hidden? @state-atom)))))
+
 (defn- bottom-aligned
   [child]
   {:children [child]
@@ -1856,27 +1908,96 @@
                                                   (:width child)
                                                   (:height child))])))})
 
+(defn- right-aligned
+  [child]
+  {:children [child]
+   :get-size (fn [node available-width _available-height]
+               {:width available-width
+                :height (:height (first (:children node)))})
+   :make-layout (fn [node]
+                  (update node :children
+                          (fn [[child]]
+                            [(placing/place-child child
+                                                  (- (:width node) (:width child))
+                                                  0
+                                                  (:width child)
+                                                  (:height child))])))})
+
+(defn- bottom-right-aligned
+  [child]
+  {:children [child]
+   :get-size (fn [_node available-width available-height]
+               {:width available-width
+                :height available-height})
+   :make-layout (fn [node]
+                  (update node :children
+                          (fn [[child]]
+                            [(placing/place-child child
+                                                  (- (:width node) (:width child))
+                                                  (- (:height node) (:height child))
+                                                  (:width child)
+                                                  (:height child))])))})
+
+(defn- filter-panel-box
+  [content]
+  (layouts/box 10
+               (visuals/rectangle-2 :fill-color panel-background-color
+                                    :corner-arc-radius 20)
+               content
+               {:fill-width? true
+                :fill-height? true}))
+
 (defn- filter-panel
   [state-atom]
   (let [state @state-atom
         canvas-height (:canvas-height state)
-        panel-height (max minimum-tag-filter-panel-height
-                          (quot canvas-height 2))]
-    (bottom-panel (- canvas-height panel-height)
-                  panel-height
-                  (bottom-aligned
-                   (layouts/box 10
-                                (visuals/rectangle-2 :fill-color panel-background-color
-                                                     :corner-arc-radius 20)
-                                (layouts/vertically-2 {}
-                                                      (layouts/flow (group-layout-button state-atom (small-spring-graph-font)))
-                                                      (tag/tag-filter-list state-atom (small-spring-graph-font))
-                                                      (namespace-filter/namespace-filter-list
-                                                       state-atom
-                                                       (:namespace-colors state)
-                                                       (small-spring-graph-font)))
-                                {:fill-width? true
-                                 :fill-height? true})))))
+        font (small-spring-graph-font)]
+    (if (filter-panel-hidden? state)
+      (bottom-right-aligned
+       (filter-panel-box
+        (filter-panel-toggle-button state-atom font)))
+      (let [panel-height (max minimum-tag-filter-panel-height
+                              (quot canvas-height 2))]
+        (bottom-panel (- canvas-height panel-height)
+                      panel-height
+                      (bottom-aligned
+                       (filter-panel-box
+                        (layouts/vertically-2 {}
+                                              (layouts/superimpose
+                                               (layouts/flow (group-layout-button state-atom font))
+                                               (right-aligned
+                                                (filter-panel-toggle-button state-atom font)))
+                                              (tag/tag-filter-list state-atom font)
+                                              (namespace-filter/namespace-filter-list
+                                               state-atom
+                                               (:namespace-colors state)
+                                               font)))))))))
+
+(deftest test-filter-panel-hides-the-lists-when-closed
+  (let [panel-for (fn [hidden?]
+                    (filter-panel
+                     (dependable-atom/atom
+                      {:canvas-height 500
+                       :canvas-width 1000
+                       :tags [{:id 0 :label "first"}]
+                       :tag-associations {}
+                       :selected-tag-ids #{}
+                       :vars [["example.a" "x"]]
+                       :namespace-colors {}
+                       :filter-panel-hidden? hidden?})))
+        local-ids (fn [panel]
+                    (set (keep :local-id
+                               (filter map? (tree-seq coll? seq panel)))))]
+    (testing "the open panel has a close button and no open button"
+      (let [local-ids (local-ids (panel-for false))]
+        (is (contains? local-ids :close-filter-panel))
+        (is (not (contains? local-ids :open-filter-panel)))
+        (is (contains? local-ids :group-layout))))
+    (testing "the hidden panel has only the open button"
+      (let [local-ids (local-ids (panel-for true))]
+        (is (contains? local-ids :open-filter-panel))
+        (is (not (contains? local-ids :close-filter-panel)))
+        (is (not (contains? local-ids :group-layout)))))))
 
 (defn- spring-scene
   [state-atom]
@@ -1986,6 +2107,7 @@
                             :simulation-token (Object.)
                             :selected-namespace nil
                             :selected-namespaces #{}
+                            :filter-panel-hidden? false
                             :scroll-state-atom (dependable-atom/atom
                                                 (centered-scroll initial-viewport-width initial-canvas-height
                                                                  (:width initial-content) (:height initial-content)))
