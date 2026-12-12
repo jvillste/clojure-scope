@@ -564,6 +564,40 @@
     (is (= #{2} (selected-tag-ids @state-atom)))
     (is (= 2 (:selected-tag-id @state-atom)))))
 
+(defn- toggle-tag-tree-filter!
+  "Selects the tag and all its transitive child tags. When they are all
+  selected already, deselects them all."
+  [state-atom tag-id]
+  (let [tree-tag-ids (with-descendant-tag-ids (:tags @state-atom) #{tag-id})]
+    (update-selected-tag-ids!
+     state-atom
+     (fn [selected-tag-ids]
+       (if (every? selected-tag-ids tree-tag-ids)
+         (apply disj selected-tag-ids tree-tag-ids)
+         (into selected-tag-ids tree-tag-ids))))))
+
+(deftest test-toggle-tag-tree-filter
+  (let [state-atom (dependable-atom/atom
+                    {:tags [{:id 0 :label "parent"}
+                            {:id 1 :label "child" :parent-tag-ids #{0}}
+                            {:id 2 :label "grand child" :parent-tag-ids #{1}}
+                            {:id 3 :label "other"}]
+                     :selected-tag-ids #{3}
+                     :version 0})]
+    (testing "selects the tag and all its transitive children"
+      (toggle-tag-tree-filter! state-atom 0)
+      (is (= #{0 1 2 3} (selected-tag-ids @state-atom)))
+      (is (nil? (:selected-tag-id @state-atom))))
+    (testing "deselects the subtree when it is selected already"
+      (toggle-tag-tree-filter! state-atom 1)
+      (is (= #{0 3} (selected-tag-ids @state-atom))))
+    (testing "selects the subtree again when only a part of it is selected"
+      (toggle-tag-tree-filter! state-atom 0)
+      (is (= #{0 1 2 3} (selected-tag-ids @state-atom))))
+    (testing "deselects the whole subtree when it is selected"
+      (toggle-tag-tree-filter! state-atom 0)
+      (is (= #{3} (selected-tag-ids @state-atom))))))
+
 (defn- toggle-association!
   [state-atom tag-id]
   (swap-tag-state! state-atom
@@ -651,6 +685,9 @@
         parent-tag-id (:selected-tag-id @state-atom)]
     (when clicked?
       (cond
+        (and (:shift event) (chip/command-click? event))
+        (toggle-tag-tree-filter! state-atom (:id tag))
+
         (and (:shift event) parent-tag-id)
         (toggle-parent-tag! state-atom parent-tag-id (:id tag))
 
@@ -662,6 +699,28 @@
     (if clicked?
       :stop
       event)))
+
+(deftest test-shift-command-click-filter-chip-selects-the-tag-tree
+  (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "parent"}
+                                                 {:id 1 :label "child" :parent-tag-ids #{0}}
+                                                 {:id 2 :label "other"}]
+                                          :selected-tag-ids #{2}
+                                          :version 0})
+        event {:type :mouse-clicked
+               :shift true
+               :meta true
+               :handling-phase :on-target}]
+    (is (= :stop (filter-chip-mouse-event-handler state-atom
+                                                  {:id 0 :label "parent"}
+                                                  nil
+                                                  event)))
+    (is (= #{0 1 2} (selected-tag-ids @state-atom)))
+    (testing "a second shift command click deselects the tag tree"
+      (filter-chip-mouse-event-handler state-atom
+                                       {:id 0 :label "parent"}
+                                       nil
+                                       event)
+      (is (= #{2} (selected-tag-ids @state-atom))))))
 
 (deftest test-shift-click-filter-chip-makes-the-tag-a-child-of-the-selected-tag
   (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "parent"}
@@ -695,8 +754,14 @@
   (let [clicked? (and (= :mouse-clicked (:type event))
                       (not= :going-down (:handling-phase event)))]
     (when clicked?
-      (if (chip/command-click? event)
+      (cond
+        (and (:shift event) (chip/command-click? event))
+        (toggle-tag-tree-filter! state-atom (:id tag))
+
+        (chip/command-click? event)
         (toggle-tag-filter! state-atom (:id tag))
+
+        :else
         (select-tag! state-atom (:id tag))))
     (if clicked?
       :stop
@@ -876,9 +941,9 @@
 
 (defn tag-filter-list
   "Returns the chips of all tags for filtering the graph. The tags are shown
-  hierarchically. A plain click selects only the tag, a command click adds
-  the tag to the selection and a shift click makes the tag a child of the
-  selected tag."
+  hierarchically. A plain click selects only the tag, a command click adds the
+  tag to the selection, a shift click makes the tag a child of the selected tag
+  and a shift command click toggles the tag and all its transitive child tags."
   [state-atom font]
   (let [{:keys [tags]} @state-atom
         colors (tag-colors tags)

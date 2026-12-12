@@ -114,21 +114,32 @@
     (is (= #{"example.b"} (selected-namespaces @state-atom)))
     (is (= "example.b" (:selected-namespace @state-atom)))))
 
-(defn- select-all-namespaces!
-  "Selects all namespaces in the graph."
+(defn- toggle-all-namespaces!
+  "Selects all namespaces in the graph, or deselects them all when they are all
+  selected already."
   [state-atom]
-  (let [all-namespaces (set (namespaces (:vars @state-atom)))]
-    (update-selected-namespaces! state-atom (constantly all-namespaces))))
+  (let [all-namespaces (set (namespaces (:vars @state-atom)))
+        selected (selected-namespaces @state-atom)]
+    (update-selected-namespaces!
+     state-atom
+     (constantly (if (and (seq all-namespaces)
+                          (every? selected all-namespaces))
+                   #{}
+                   all-namespaces)))))
 
-(deftest test-select-all-namespaces
+(deftest test-toggle-all-namespaces
   (let [state-atom (dependable-atom/atom {:vars [["example.a" "x"]
                                                  ["example.b" "y"]]
                                           :selected-namespaces #{"example.a"}
                                           :selected-namespace "example.a"
                                           :version 0})]
-    (select-all-namespaces! state-atom)
+    (toggle-all-namespaces! state-atom)
     (is (= #{"example.a" "example.b"} (selected-namespaces @state-atom)))
-    (is (nil? (:selected-namespace @state-atom)))))
+    (is (nil? (:selected-namespace @state-atom)))
+    (testing "deselects all namespaces when they are all selected"
+      (toggle-all-namespaces! state-atom)
+      (is (= #{} (selected-namespaces @state-atom)))
+      (is (nil? (:selected-namespace @state-atom))))))
 
 (defn- namespace-chip-mouse-event-handler
   [state-atom namespace _node event]
@@ -137,7 +148,7 @@
     (when clicked?
       (cond
         (and (:shift event) (chip/command-click? event))
-        (select-all-namespaces! state-atom)
+        (toggle-all-namespaces! state-atom)
 
         (chip/command-click? event)
         (toggle-namespace-filter! state-atom namespace)
@@ -167,7 +178,11 @@
                                           (assoc event :meta true))
       (is (= #{"example.a" "example.b"} (selected-namespaces @state-atom)))
       (is (nil? (:selected-namespace @state-atom))))
-    (testing "a shift command click selects all namespaces"
+    (testing "a shift command click toggles all namespaces"
+      (namespace-chip-mouse-event-handler state-atom "example.a" nil
+                                          (assoc event :meta true :shift true))
+      (is (= #{} (selected-namespaces @state-atom)))
+      (is (nil? (:selected-namespace @state-atom)))
       (namespace-chip-mouse-event-handler state-atom "example.a" nil
                                           (assoc event :meta true :shift true))
       (is (= #{"example.a" "example.b"} (selected-namespaces @state-atom)))
@@ -185,7 +200,7 @@
 (defn namespace-filter-list
   "Returns the chips of the namespaces for filtering the graph. A plain click
   selects only the namespace, a command click adds the namespace to the
-  selection and a shift command click selects all namespaces."
+  selection and a shift command click toggles all namespaces."
   [state-atom namespace-colors font]
   (let [{:keys [vars]} @state-atom
         selected (selected-namespaces @state-atom)]
