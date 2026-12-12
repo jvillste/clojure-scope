@@ -90,9 +90,14 @@
                                      :selection-depth])))))
 
 (defn- select-namespace!
-  "Selects only the given namespace."
+  "Selects only the given namespace, or deselects it when it is selected
+  already."
   [state-atom namespace]
-  (update-selected-namespaces! state-atom (constantly #{namespace})))
+  (if (contains? (selected-namespaces @state-atom) namespace)
+    (update-selected-namespaces! state-atom
+                                 (fn [namespaces]
+                                   (disj namespaces namespace)))
+    (update-selected-namespaces! state-atom (constantly #{namespace}))))
 
 (defn- toggle-namespace-filter!
   "Adds the namespace to the filter selection or removes it when it is already
@@ -168,11 +173,12 @@
                                           :version 0})
         event {:type :mouse-clicked
                :handling-phase :on-target}]
-    (is (= :stop
-           (namespace-chip-mouse-event-handler state-atom "example.a" nil event)))
-    (is (= "example.a" (:selected-namespace @state-atom)))
-    (is (= #{"example.a"} (selected-namespaces @state-atom)))
-    (is (nil? (:selected-var @state-atom)))
+    (testing "a plain click selects only the namespace"
+      (is (= :stop
+             (namespace-chip-mouse-event-handler state-atom "example.a" nil event)))
+      (is (= "example.a" (:selected-namespace @state-atom)))
+      (is (= #{"example.a"} (selected-namespaces @state-atom)))
+      (is (nil? (:selected-var @state-atom))))
     (testing "a command click adds the namespace to the filter"
       (namespace-chip-mouse-event-handler state-atom "example.b" nil
                                           (assoc event :meta true))
@@ -186,6 +192,12 @@
       (namespace-chip-mouse-event-handler state-atom "example.a" nil
                                           (assoc event :meta true :shift true))
       (is (= #{"example.a" "example.b"} (selected-namespaces @state-atom)))
+      (is (nil? (:selected-namespace @state-atom))))
+    (testing "a selected namespace is deselected by clicking it again"
+      (namespace-chip-mouse-event-handler state-atom "example.a" nil event)
+      (is (= #{"example.b"} (selected-namespaces @state-atom)))
+      (namespace-chip-mouse-event-handler state-atom "example.b" nil event)
+      (is (= #{} (selected-namespaces @state-atom)))
       (is (nil? (:selected-namespace @state-atom))))))
 
 (defn- create-namespace-chip

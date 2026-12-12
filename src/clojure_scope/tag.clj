@@ -521,9 +521,14 @@
                  (update :version inc))))))
 
 (defn- select-tag!
-  "Selects only the given tag and clears the selected var."
+  "Selects only the given tag, or deselects it when it is selected already.
+  Clears the selected var."
   [state-atom tag-id]
-  (update-selected-tag-ids! state-atom (constantly #{tag-id})))
+  (if (contains? (selected-tag-ids @state-atom) tag-id)
+    (update-selected-tag-ids! state-atom
+                              (fn [tag-ids]
+                                (disj tag-ids tag-id)))
+    (update-selected-tag-ids! state-atom (constantly #{tag-id}))))
 
 (deftest test-select-tag
   (let [state-atom (dependable-atom/atom {:selected-index 2
@@ -542,7 +547,12 @@
                                      :selected-var
                                      :selected-tag-id
                                      :selected-tag-ids
-                                     :selection-depth])))))
+                                     :selection-depth])))
+    (testing "a selected tag is deselected"
+      (select-tag! state-atom 4)
+      (is (= #{}
+             (selected-tag-ids @state-atom)))
+      (is (nil? (:selected-tag-id @state-atom))))))
 
 (defn- toggle-tag-filter!
   "Adds the tag to the filter selection or removes it when it is already
