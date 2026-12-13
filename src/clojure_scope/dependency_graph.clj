@@ -756,6 +756,11 @@
   (MemorySegment/copy source ValueLayout/JAVA_FLOAT 0 target 0
                       (int (element-count node-count))))
 
+(defn- copy-array-to-positions!
+  [^floats source ^MemorySegment target node-count]
+  (MemorySegment/copy source 0 target ValueLayout/JAVA_FLOAT 0
+                      (int (element-count node-count))))
+
 (defn- current-position-array
   "Returns the settled positions, or a snapshot of the current animation
   front buffer. The snapshot keeps the content size and the drawing of one
@@ -1819,15 +1824,164 @@
                                                           groups
                                                           node-distance)))))))
 
-(defn- apply-group-layout!
-  "Lays the groups selected for the layout out and stores the result as the
-  settled positions. Only the nodes of the selected groups are laid out.
-  Without a group selection every node is in the same group, which produces
-  the regular monolithic layout. The layout of a set of groups is generated
-  only once and reused after that. Cancels a running simulation."
-  [state-atom signature]
+(def ^:private layout-transition-stiffness 0.18)
+(def ^:private layout-transition-damping 0.72)
+(def ^:private layout-transition-settle-distance 0.05)
+(def ^:private layout-transition-settle-speed 0.05)
+(def ^:private layout-transition-maximum-iterations 1000)
+
+(defn- advance-layout-transition!
+  "Moves the current positions one step towards the target positions with zero
+  initial temperature, which means zero initial velocity. Returns the largest
+  remaining distance and the largest speed before the step."
+  [^floats current ^floats velocities ^floats target]
+  (let [element-count (alength current)]
+    (loop [element-index 0
+           maximum-distance 0.0
+           maximum-speed 0.0]
+      (if (< element-index element-count)
+        (let [distance (- (double (aget target element-index))
+                          (double (aget current element-index)))
+              speed (+ (* layout-transition-damping
+                          (double (aget velocities element-index)))
+                       (* layout-transition-stiffness distance))]
+          (aset current element-index
+                (float (+ (double (aget current element-index)) speed)))
+          (aset velocities element-index (float speed))
+          (recur (inc element-index)
+                 (max maximum-distance (Math/abs distance))
+                 (max maximum-speed (Math/abs speed))))
+        [maximum-distance maximum-speed]))))
+
+(deftest test-advance-layout-transition
+  (let [current (float-array [0.0 0.0])
+        velocities (float-array [0.0 0.0])
+        target (float-array [10.0 -5.0])
+        [maximum-distance maximum-speed]
+        (advance-layout-transition! current velocities target)]
+    (is (= 10.0 maximum-distance))
+    (is (pos? maximum-speed))
+    (testing "the first step starts from zero velocity"
+      (is (< (aget current 0) 10.0))
+      (is (> (aget current 1) -5.0)))
+    (testing "the positions move towards the target"
+      (is (pos? (aget current 0)))
+      (is (neg? (aget current 1))))))
+
+(defn- finish-layout-transition!
+  [state-atom token ^floats current]
+  (let [positions-array (aclone current)]
+    (swap! state-atom
+           (fn [state]
+             (if (identical? token (:simulation-token state))
+               (-> state
+                   (assoc :settled? true
+                          :positions-array positions-array
+                          :simulation-running? false)
+                   (update :version inc))
+               state)))))
+
+(defn- publish-layout-transition-frame!
+  [state-atom token ^floats current node-count]
   (let [state @state-atom
-        node-count (count (:vars state))
+        previous-index (long (:front-index state))
+        target-index (long (mod (inc previous-index)
+                                (count (:front-segments state))))
+        target-segment (nth (:front-segments state) target-index)]
+    (locking (:position-lock state)
+      (copy-array-to-positions! current target-segment node-count))
+    (swap! state-atom
+           (fn [state]
+             (if (identical? token (:simulation-token state))
+               (-> state
+                   (assoc :front-index target-index)
+                   (update :version inc))
+               state)))))
+
+(defn- start-layout-transition!
+  "Starts a layout simulation in a background thread that moves the positions
+  from the currently displayed layout to the target layout. The simulation has
+  zero temperature: it starts with zero velocity and no random movement. The
+  UI thread keeps handling events and redraws the published front buffers."
+  [state-atom ^floats target-positions]
+  (let [state @state-atom
+        node-count (long (:node-count state))
+        element-count (int (element-count node-count))
+        current (float-array element-count)
+        velocities (float-array element-count)
+        source (current-position-array state)
+        token (Object.)]
+    (System/arraycopy source 0 current 0
+                      (int (Math/min (double (alength source))
+                                     (double element-count))))
+    (swap! state-atom assoc
+           :simulation-token token
+           :settled? false
+           :simulation-running? true
+           :positions-array nil)
+    (doto (Thread.
+           (fn []
+             (try
+               (loop [iteration 0]
+                 (when (identical? token (:simulation-token @state-atom))
+                   (let [[maximum-distance maximum-speed]
+                         (advance-layout-transition! current velocities target-positions)]
+                     (publish-layout-transition-frame! state-atom token current node-count)
+                     (if (or (and (< maximum-distance layout-transition-settle-distance)
+                                  (< maximum-speed layout-transition-settle-speed))
+                             (>= iteration layout-transition-maximum-iterations))
+                       (finish-layout-transition! state-atom token current)
+                       (do
+                         (Thread/sleep (long animation-wake-up-milliseconds))
+                         (recur (inc iteration)))))))
+               (catch Throwable throwable
+                 (println "layout transition failed:" throwable)
+                 (swap! state-atom
+                        (fn [state]
+                          (if (identical? token (:simulation-token state))
+                            (assoc state
+                                   :settled? true
+                                   :simulation-error throwable
+                                   :simulation-running? false)
+                            state)))))))
+      (.setDaemon true)
+      (.start))))
+
+(deftest test-start-layout-transition-moves-to-the-target
+  (let [arena (Arena/ofShared)
+        state-atom (dependable-atom/atom
+                    {:node-count 2
+                     :front-segments [(.allocate arena 16)]
+                     :front-index 0
+                     :positions-array (float-array [0.0 0.0 10.0 0.0])
+                     :settled? true
+                     :simulation-running? false
+                     :simulation-token (Object.)
+                     :position-lock (Object.)
+                     :version 0})
+        target (float-array [0.0 0.0 10.1 0.0])]
+    (try
+      (start-layout-transition! state-atom target)
+      (loop [attempt 0]
+        (when (and (< attempt 300)
+                   (not (:settled? @state-atom)))
+          (Thread/sleep 10)
+          (recur (inc attempt))))
+      (let [state @state-atom]
+        (is (true? (:settled? state)))
+        (is (false? (:simulation-running? state)))
+        (is (= 4 (count (:positions-array state))))
+        (is (< (Math/abs (- (double (aget ^floats (:positions-array state) 2))
+                            10.1))
+               0.1)))
+      (finally
+        (.close arena)))))
+
+(defn- group-layout-target
+  "Returns the positions and the size of the content for the selected groups
+  with the current group spacing."
+  [state signature]
+  (let [node-count (count (:vars state))
         node-indices (group-layout-node-indices state)
         groups (groups-for-state state)
         node-groups (mapv groups node-indices)
@@ -1841,6 +1995,9 @@
                    (local-edges (:edges state) node-indices)
                    node-groups
                    (:node-distance state))
+        positions (group-layout/scale-group-distances positions
+                                                      node-groups
+                                                      (or (:group-spacing state) 1.0))
         [centroid-x centroid-y] (positions-centroid positions)
         positions-by-node-index (zipmap node-indices positions)
         positions-array (float-array
@@ -1850,26 +2007,71 @@
                                                     [centroid-x centroid-y])]
                                      [x y]))
                                  (range node-count)))
-        canvas-width (:canvas-width state)
-        canvas-height (:canvas-height state)
         {content-width :width content-height :height}
-        (graph-content-transform canvas-width canvas-height
+        (graph-content-transform (:canvas-width state)
+                                 (:canvas-height state)
                                  (interleaved-positions positions)
                                  (count node-indices)
                                  (:scale state))]
-    (when-let [scroll-state-atom (:scroll-state-atom state)]
-      (reset! scroll-state-atom
-              (centered-scroll canvas-width canvas-height
-                               content-width content-height)))
-    (swap! state-atom
-           (fn [state]
-             (-> state
-                 (assoc :positions-array positions-array
-                        :group-layout-signature signature
-                        :settled? true
-                        :simulation-running? false
-                        :simulation-token (Object.))
-                 (update :version inc))))))
+    {:positions-array positions-array
+     :content-width content-width
+     :content-height content-height}))
+
+(deftest test-group-layout-target-scales-the-group-spacing
+  (let [state {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"] ["example.b" "w"]]
+               :edges [[0 1] [1 2] [2 3]]
+               :tags []
+               :tag-associations {}
+               :node-distance 10
+               :canvas-width 1000
+               :canvas-height 1000
+               :scale 1.0
+               :group-spacing 1.0
+               :chip-selections {:group-layout {:namespaces #{"example.a" "example.b"}}}}
+        signature [:groups ["example.a" "example.b"] [] [] []]
+        target (group-layout-target state signature)]
+    (is (= 8 (count (:positions-array target))))
+    (is (pos? (:content-width target)))
+    (is (pos? (:content-height target)))))
+
+(defn- apply-group-layout!
+  "Lays the groups selected for the layout out. Only the nodes of the selected
+  groups are laid out. Without a group selection every node is in the same
+  group, which produces the regular monolithic layout. The layout of a set of
+  groups is generated only once and reused after that. When animate? is true,
+  the layout is reached with a background simulation that starts from the
+  currently displayed layout."
+  ([state-atom signature]
+   (apply-group-layout! state-atom signature false))
+  ([state-atom signature animate?]
+   (let [state @state-atom
+         {:keys [positions-array content-width content-height]}
+         (group-layout-target state signature)
+         group-spacing (or (:group-spacing state) 1.0)]
+     (when (and (not animate?)
+                (or (not= signature (:group-layout-signature state))
+                    (not= group-spacing (:applied-group-spacing state))))
+       (when-let [scroll-state-atom (:scroll-state-atom state)]
+         (reset! scroll-state-atom
+                 (centered-scroll (:canvas-width state)
+                                  (:canvas-height state)
+                                  content-width content-height))))
+     (if animate?
+       (start-layout-transition! state-atom positions-array)
+       (swap! state-atom
+              (fn [state]
+                (-> state
+                    (assoc :positions-array positions-array
+                           :settled? true
+                           :simulation-running? false
+                           :simulation-token (Object.))
+                    (update :version inc)))))
+     (swap! state-atom
+            (fn [state]
+              (-> state
+                  (assoc :group-layout-signature signature
+                         :applied-group-spacing group-spacing)
+                  (update :version inc)))))))
 
 (deftest test-apply-group-layout!
   (let [state-atom (dependable-atom/atom
@@ -4089,6 +4291,146 @@
 
 (def ^:private visualization-toggle-color [0.30 0.50 0.38])
 
+(def ^:private minimum-group-spacing 0.2)
+(def ^:private maximum-group-spacing 4.0)
+(def ^:private group-spacing-slider-height 28)
+(def ^:private group-spacing-slider-padding 10.0)
+(def ^:private group-spacing-slider-knob-radius 9.0)
+
+(defn- clamp-group-spacing
+  [spacing]
+  (max (double minimum-group-spacing)
+       (min (double maximum-group-spacing)
+            (double spacing))))
+
+(deftest test-clamp-group-spacing
+  (is (= 1.0 (clamp-group-spacing 1.0)))
+  (is (= minimum-group-spacing (clamp-group-spacing -10)))
+  (is (= maximum-group-spacing (clamp-group-spacing 10))))
+
+(defn- group-spacing-at-position
+  "Returns the group spacing that the position on the slider selects."
+  [width x]
+  (let [usable-width (- (double width)
+                        (* 2.0 group-spacing-slider-padding))]
+    (if (pos? usable-width)
+      (let [ratio (max 0.0
+                       (min 1.0
+                            (/ (- (double x) group-spacing-slider-padding)
+                               usable-width)))]
+        (clamp-group-spacing (+ (double minimum-group-spacing)
+                                (* ratio (- (double maximum-group-spacing)
+                                            (double minimum-group-spacing))))))
+      (double minimum-group-spacing))))
+
+(deftest test-group-spacing-at-position
+  (let [width 200.0]
+    (is (= minimum-group-spacing
+           (group-spacing-at-position width 0.0)))
+    (is (= maximum-group-spacing
+           (group-spacing-at-position width width)))
+    (is (< (Math/abs (- (group-spacing-at-position width (/ width 2.0))
+                        (/ (+ minimum-group-spacing maximum-group-spacing) 2.0)))
+           1.0e-9))))
+
+(defn- set-group-spacing!
+  [state-atom spacing]
+  (let [spacing (clamp-group-spacing spacing)]
+    (swap! state-atom
+           (fn [state]
+             (if (= spacing (:group-spacing state 1.0))
+               state
+               (-> state
+                   (assoc :group-spacing spacing)
+                   (update :version inc)))))))
+
+(deftest test-set-group-spacing
+  (let [state-atom (dependable-atom/atom {:group-spacing 1.0
+                                          :version 0})]
+    (set-group-spacing! state-atom 2.0)
+    (is (= 2.0 (:group-spacing @state-atom)))
+    (is (= 1 (:version @state-atom)))
+    (testing "the spacing stays inside the allowed range"
+      (set-group-spacing! state-atom 100)
+      (is (= maximum-group-spacing (:group-spacing @state-atom))))))
+
+(defn- group-spacing-slider
+  [state-atom]
+  (let [state @state-atom
+        spacing (or (:group-spacing state) 1.0)]
+    {:type ::group-spacing-slider
+     :local-id :group-spacing-slider
+     :height group-spacing-slider-height
+     :version (:version state)
+     :spacing spacing
+     :get-size (fn [_node available-width _available-height]
+                 {:width available-width
+                  :height group-spacing-slider-height})
+     :image-function-parameter-keys [:version :width :height]
+     :draw-function
+     (fn [graphics width height _version _scale]
+       (let [width (double width)
+             height (double height)
+             track-y (/ height 2.0)
+             usable-width (- width (* 2.0 group-spacing-slider-padding))
+             ratio (/ (- spacing (double minimum-group-spacing))
+                      (- (double maximum-group-spacing)
+                         (double minimum-group-spacing)))
+             knob-x (+ group-spacing-slider-padding (* usable-width ratio))
+             selected-color (Color. 100 190 140)
+             track-color (Color. 80 80 90)
+             knob-color (Color. 210 230 220)]
+         (.setRenderingHint graphics
+                            RenderingHints/KEY_ANTIALIASING
+                            RenderingHints/VALUE_ANTIALIAS_ON)
+         (.setStroke graphics
+                     (BasicStroke. 4.0
+                                   BasicStroke/CAP_ROUND
+                                   BasicStroke/JOIN_ROUND))
+         (.setColor graphics track-color)
+         (.drawLine graphics
+                    (int group-spacing-slider-padding)
+                    (int track-y)
+                    (int (- width group-spacing-slider-padding))
+                    (int track-y))
+         (.setColor graphics selected-color)
+         (.drawLine graphics
+                    (int group-spacing-slider-padding)
+                    (int track-y)
+                    (int knob-x)
+                    (int track-y))
+         (.setColor graphics knob-color)
+         (.fill graphics
+                (Ellipse2D$Double. (- knob-x group-spacing-slider-knob-radius)
+                                   (- track-y group-spacing-slider-knob-radius)
+                                   (* 2.0 group-spacing-slider-knob-radius)
+                                   (* 2.0 group-spacing-slider-knob-radius)))))
+     :mouse-event-handler
+     (fn [node event]
+       (if (and (contains? #{:mouse-pressed :mouse-moved}
+                           (:type event))
+                (number? (:local-x event)))
+         (do
+           (set-group-spacing! state-atom
+                               (group-spacing-at-position (:width node)
+                                                          (:local-x event)))
+           :stop)
+         event))}))
+
+(deftest test-group-spacing-slider-maps-mouse-to-spacing
+  (let [state-atom (dependable-atom/atom {:group-spacing 1.0
+                                          :version 0})
+        slider (group-spacing-slider state-atom)
+        press (assoc slider :width 200)]
+    ((:mouse-event-handler slider) press
+                                   {:type :mouse-pressed
+                                    :local-x 0})
+    (is (= minimum-group-spacing (:group-spacing @state-atom)))
+    ((:mouse-event-handler slider) press
+                                   {:type :mouse-moved
+                                    :local-x 200})
+    (is (= maximum-group-spacing (:group-spacing @state-atom)))))
+
 (defn- visualization-toggle-chip
   [state-atom key label font]
   (chip/node [:visualization-toggle key]
@@ -4115,13 +4457,20 @@
 
 (defn- visualization-tab-content
   [state-atom font]
-  (layouts/flow
-   [visualization-toggle-chip state-atom :show-var-labels?
-    "var labels" font]
-   [visualization-toggle-chip state-atom :show-var-namespaces?
-    "var namespaces" font]
-   [visualization-toggle-chip state-atom :show-var-counts?
-    "var counts" font]))
+  (let [spacing (or (:group-spacing @state-atom) 1.0)]
+    (layouts/vertically-2
+     {}
+     (layouts/flow
+      [visualization-toggle-chip state-atom :show-var-labels?
+       "var labels" font]
+      [visualization-toggle-chip state-atom :show-var-namespaces?
+       "var namespaces" font]
+      [visualization-toggle-chip state-atom :show-var-counts?
+       "var counts" font])
+     (text (str "group spacing " (format "%.2f" (double spacing)))
+           [1.0 1.0 1.0]
+           font)
+     (group-spacing-slider state-atom))))
 
 (defn- tab-content
   [state-atom font]
@@ -4550,6 +4899,31 @@
       (testing "the tag is shown"
         (is (some #(= "a tag with a long label" (:string %)) text-nodes))))))
 
+(deftest test-visualization-tab-lays-out-the-slider
+  (with-bindings (application/create-event-handling-state)
+    (let [panel (tabbed-panel
+                 (dependable-atom/atom
+                  {:canvas-height 700
+                   :canvas-width 1000
+                   :tags []
+                   :tag-associations {}
+                   :vars [["example.a" "x"]]
+                   :namespace-colors {}
+                   :active-tab :visualization
+                   :filter-panel-hidden? false
+                   :group-spacing 1.0
+                   :version 0}))
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls panel)
+                    1000 700)
+          slider (first (filter #(= :group-spacing-slider (:local-id %))
+                                (scene-graph/flatten laid-out)))
+          label (first (filter #(= "group spacing 1.00" (:string %))
+                               (tree-seq map? :children laid-out)))]
+      (is (some? slider))
+      (is (pos? (:width slider)))
+      (is (some? label)))))
+
 (deftest test-tabbed-panel-places-the-tabs-left-and-the-buttons-right
   (with-bindings (application/create-event-handling-state)
     (let [panel (tabbed-panel
@@ -4790,6 +5164,8 @@
                               :show-var-labels? true
                               :show-var-namespaces? true
                               :show-var-counts? true
+                              :group-spacing 1.0
+                              :applied-group-spacing 1.0
                               :var-metadata (var-metadata/metadata-by-var var-definitions)
                               :namespace-var-counts (var-metadata/namespace-var-counts vars)
                               :dependencies-by-var (dependencies-by-var-for-edges edges vars)
@@ -4836,12 +5212,19 @@
               (animation/time!)
               (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
             (let [state @state-atom
-                  signature (current-group-layout-signature state)]
+                  signature (current-group-layout-signature state)
+                  group-spacing (or (:group-spacing state) 1.0)]
             ;; Generate the layout whenever the groups selected on the group
             ;; layout tab change. Without a group selection the signature is
             ;; [:monolithic] and this generates the regular monolithic layout.
-              (when (not= signature (:group-layout-signature state))
-                (apply-group-layout! state-atom signature)))
+              (cond
+                (not= signature (:group-layout-signature state))
+                (apply-group-layout! state-atom signature)
+
+                ;; Tune the group spacing live with a simulation that starts
+                ;; from the currently displayed layout.
+                (not= group-spacing (:applied-group-spacing state))
+                (apply-group-layout! state-atom signature true)))
             (spring-scene state-atom)))
         {::state-atom state-atom}))))
 

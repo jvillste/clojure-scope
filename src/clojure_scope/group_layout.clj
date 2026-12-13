@@ -282,6 +282,63 @@
                positions
                (map vector groups-data group-centers))))))
 
+(defn- positions-centroid
+  "Returns the middle point of the positions."
+  [positions]
+  (if (empty? positions)
+    [0.0 0.0]
+    (let [node-count (count positions)]
+      [(/ (reduce + (map first positions)) node-count)
+       (/ (reduce + (map second positions)) node-count)])))
+
+(defn- group-centres
+  "Returns the middle point of the positions of every group."
+  [positions groups]
+  (->> (map-indexed vector positions)
+       (group-by (fn [[node-index _position]]
+                   (nth groups node-index)))
+       (into {}
+             (map (fn [[group-key entries]]
+                    [group-key
+                     (positions-centroid (map second entries))])))))
+
+(defn scale-group-distances
+  "Moves the group centres closer to or further from each other around the
+  middle point of all positions. The positions inside a group keep their
+  offsets from the group centre."
+  [positions groups factor]
+  (if (or (empty? positions)
+          (= 1.0 (double factor)))
+    positions
+    (let [centres (group-centres positions groups)
+          [origin-x origin-y] (positions-centroid positions)]
+      (mapv (fn [node-index [x y]]
+              (let [[centre-x centre-y] (get centres (nth groups node-index))
+                    scaled-centre-x (+ (double origin-x)
+                                       (* (double factor)
+                                          (- (double centre-x) (double origin-x))))
+                    scaled-centre-y (+ (double origin-y)
+                                       (* (double factor)
+                                          (- (double centre-y) (double origin-y))))]
+                [(+ scaled-centre-x (- (double x) (double centre-x)))
+                 (+ scaled-centre-y (- (double y) (double centre-y)))]))
+            (range)
+            positions))))
+
+(deftest test-scale-group-distances
+  (let [positions [[90.0 0.0] [110.0 0.0] [190.0 0.0] [210.0 0.0]]
+        groups [:first :first :second :second]]
+    (testing "moves the group centres further apart"
+      (is (= [[40.0 0.0] [60.0 0.0] [240.0 0.0] [260.0 0.0]]
+             (scale-group-distances positions groups 2.0))))
+    (testing "moves the group centres closer together"
+      (is (= [[115.0 0.0] [135.0 0.0] [165.0 0.0] [185.0 0.0]]
+             (scale-group-distances positions groups 0.5))))
+    (testing "does not move the positions with a factor of one"
+      (is (= positions (scale-group-distances positions groups 1.0))))
+    (testing "an empty layout stays empty"
+      (is (= [] (scale-group-distances [] [] 2.0))))))
+
 (deftest test-group-layout-positions
   (let [distance (fn [[first-x first-y] [second-x second-y]]
                    (Math/hypot (- first-x second-x)
