@@ -82,19 +82,22 @@
 
 (defn scroll-pane-mouse-event-handler [state-atom _node event]
   ;; Handles the wheel on the way up so that a panel drawn on top of the scroll
-  ;; pane can stop the event before it reaches the pane.
-  (when (and (= :mouse-wheel-rotated
-                (:type event))
-             (not (:meta event))
-             (not= :going-down (:handling-phase event)))
-    (swap! state-atom
-           update
-           (if (:horizontal? event)
-             :x :y)
-           (fn [value]
-             (- value (* 10 (:precise-wheel-rotation event))))))
-
-  event)
+  ;; pane can stop the event before it reaches the pane. The handled flag tells
+  ;; the enclosing view that the wheel was already used and must not scroll the
+  ;; graph a second time.
+  (if (and (= :mouse-wheel-rotated
+              (:type event))
+           (not (:meta event))
+           (not= :going-down (:handling-phase event)))
+    (do
+      (swap! state-atom
+             update
+             (if (:horizontal? event)
+               :x :y)
+             (fn [value]
+               (- value (* 10 (:precise-wheel-rotation event)))))
+      (assoc event :handled? true))
+    event))
 
 (defn- scroll-pane-view [state-atom content]
   (assoc (layouts/transpose (:x @state-atom)

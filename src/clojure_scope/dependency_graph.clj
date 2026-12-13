@@ -3424,9 +3424,10 @@
 
 (defn- bottom-panel
   "Places the child at the given y with the given height so that the graph can
-  use the whole window under it. Mouse clicks and wheel events that are not on
-  the widgets of the panel are stopped so that they do not reach the graph
-  under the panel."
+  use the whole window under it. Mouse clicks and presses that are not on the
+  widgets of the panel are stopped so that they do not reach the graph under
+  the panel. Wheel events are let through, so that the graph can be scrolled
+  also when the mouse is over the panel background."
   ([panel-height child]
    (bottom-panel panel-height panel-height child))
   ([y panel-height child]
@@ -3450,7 +3451,6 @@
                                                    (:height node))])))
     :mouse-event-handler (fn [_node event]
                            (if (and (contains? #{:mouse-clicked
-                                                 :mouse-wheel-rotated
                                                  :mouse-pressed}
                                                (:type event))
                                     (not= :going-down (:handling-phase event)))
@@ -3468,6 +3468,18 @@
       (let [laid-out ((:make-layout panel) (assoc panel :width 1000 :height 500))]
         (is (= [[0 0]]
                (mapv (juxt :x :y) (:children laid-out))))))))
+
+(deftest test-bottom-panel-lets-the-wheel-reach-the-graph
+  (let [panel (bottom-panel 500 {:type :panel :width 100 :height 50})
+        wheel-event {:type :mouse-wheel-rotated
+                     :handling-phase :coming-up
+                     :precise-wheel-rotation 1.0}]
+    (is (= wheel-event
+           ((:mouse-event-handler panel) panel wheel-event)))
+    (is (= :stop
+           ((:mouse-event-handler panel) panel
+                                         {:type :mouse-clicked
+                                          :handling-phase :on-target})))))
 
 (def ^:private minimum-tag-filter-panel-height 90)
 
@@ -4361,6 +4373,39 @@
                         (/ (+ minimum-group-spacing maximum-group-spacing) 2.0)))
            1.0e-9))))
 
+(defn- group-spacing-slider-handle-x
+  "Returns the middle point of the slider handle for the given spacing."
+  [width spacing]
+  (let [usable-width (- (double width)
+                        (* 2.0 group-spacing-slider-padding))]
+    (+ group-spacing-slider-padding
+       (* usable-width
+          (/ (- (clamp-group-spacing spacing)
+                (double minimum-group-spacing))
+             (- (double maximum-group-spacing)
+                (double minimum-group-spacing)))))))
+
+(deftest test-group-spacing-slider-handle-x
+  (is (= group-spacing-slider-padding
+         (group-spacing-slider-handle-x 200.0 minimum-group-spacing)))
+  (is (= (- 200.0 group-spacing-slider-padding)
+         (group-spacing-slider-handle-x 200.0 maximum-group-spacing))))
+
+(defn- group-spacing-slider-handle-at-position?
+  "True when the position hits the slider handle."
+  [width spacing x]
+  (<= (Math/abs (- (double x)
+                   (group-spacing-slider-handle-x width spacing)))
+      (+ group-spacing-slider-knob-radius 4.0)))
+
+(deftest test-group-spacing-slider-handle-at-position?
+  (let [width 200.0
+        handle-x (group-spacing-slider-handle-x width 1.0)]
+    (is (group-spacing-slider-handle-at-position? width 1.0 handle-x))
+    (is (group-spacing-slider-handle-at-position?
+         width 1.0 (+ handle-x group-spacing-slider-knob-radius)))
+    (is (not (group-spacing-slider-handle-at-position? width 1.0 0.0)))))
+
 (defn- set-group-spacing!
   [state-atom spacing]
   (let [spacing (clamp-group-spacing spacing)]
@@ -4382,6 +4427,27 @@
       (set-group-spacing! state-atom 100)
       (is (= maximum-group-spacing (:group-spacing @state-atom))))))
 
+(defn- set-group-spacing-dragging!
+  [state-atom dragging?]
+  (swap! state-atom
+         (fn [state]
+           (if (= dragging? (boolean (:group-spacing-dragging? state)))
+             state
+             (-> state
+                 (assoc :group-spacing-dragging? dragging?)
+                 (update :version inc))))))
+
+(deftest test-set-group-spacing-dragging
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (set-group-spacing-dragging! state-atom true)
+    (is (true? (:group-spacing-dragging? @state-atom)))
+    (is (= 1 (:version @state-atom)))
+    (set-group-spacing-dragging! state-atom true)
+    (is (= 1 (:version @state-atom)))
+    (set-group-spacing-dragging! state-atom false)
+    (is (false? (:group-spacing-dragging? @state-atom)))
+    (is (= 2 (:version @state-atom)))))
+
 (defn- group-spacing-slider
   [state-atom]
   (let [state @state-atom
@@ -4400,11 +4466,7 @@
        (let [width (double width)
              height (double height)
              track-y (/ height 2.0)
-             usable-width (- width (* 2.0 group-spacing-slider-padding))
-             ratio (/ (- spacing (double minimum-group-spacing))
-                      (- (double maximum-group-spacing)
-                         (double minimum-group-spacing)))
-             knob-x (+ group-spacing-slider-padding (* usable-width ratio))
+             knob-x (group-spacing-slider-handle-x width spacing)
              selected-color (Color. 100 190 140)
              track-color (Color. 80 80 90)
              knob-color (Color. 210 230 220)]
@@ -4435,29 +4497,70 @@
                                    (* 2.0 group-spacing-slider-knob-radius)))))
      :mouse-event-handler
      (fn [node event]
-       (if (and (contains? #{:mouse-pressed :mouse-moved}
-                           (:type event))
-                (number? (:local-x event)))
-         (do
-           (set-group-spacing! state-atom
-                               (group-spacing-at-position (:width node)
-                                                          (:local-x event)))
-           :stop)
-         event))}))
+       (let [event-type (:type event)
+             local-x (:local-x event)
+             dragging? (boolean (:group-spacing-dragging? @state-atom))]
+         (cond
+           (and (= :mouse-pressed event-type)
+                (number? local-x)
+                (group-spacing-slider-handle-at-position?
+                 (:width node) spacing local-x))
+           (do
+             (set-group-spacing-dragging! state-atom true)
+             :stop)
+
+           (and (= :mouse-moved event-type)
+                dragging?
+                (number? local-x))
+           (do
+             (set-group-spacing! state-atom
+                                 (group-spacing-at-position (:width node)
+                                                            local-x))
+             :stop)
+
+           (contains? #{:mouse-released :mouse-left} event-type)
+           (do
+             (set-group-spacing-dragging! state-atom false)
+             (if (= :mouse-released event-type)
+               :stop
+               event))
+
+           :else
+           event)))}))
 
 (deftest test-group-spacing-slider-maps-mouse-to-spacing
   (let [state-atom (dependable-atom/atom {:group-spacing 1.0
                                           :version 0})
         slider (group-spacing-slider state-atom)
-        press (assoc slider :width 200)]
-    ((:mouse-event-handler slider) press
-                                   {:type :mouse-pressed
-                                    :local-x 0})
-    (is (= minimum-group-spacing (:group-spacing @state-atom)))
-    ((:mouse-event-handler slider) press
-                                   {:type :mouse-moved
-                                    :local-x 200})
-    (is (= maximum-group-spacing (:group-spacing @state-atom)))))
+        press (assoc slider :width 200)
+        handler (:mouse-event-handler slider)
+        handle-x (group-spacing-slider-handle-x (:width press) 1.0)]
+    (testing "a move without a pressed handle does not change the spacing"
+      (handler press {:type :mouse-moved
+                      :local-x 0})
+      (is (= 1.0 (:group-spacing @state-atom)))
+      (is (not (:group-spacing-dragging? @state-atom))))
+    (testing "pressing outside the handle does not start dragging"
+      (handler press {:type :mouse-pressed
+                      :local-x 0})
+      (is (not (:group-spacing-dragging? @state-atom)))
+      (is (= 1.0 (:group-spacing @state-atom))))
+    (testing "dragging starts from the handle and stops on release"
+      (handler press {:type :mouse-pressed
+                      :local-x handle-x})
+      (is (true? (:group-spacing-dragging? @state-atom)))
+      (handler press {:type :mouse-moved
+                      :local-x 0})
+      (is (= minimum-group-spacing (:group-spacing @state-atom)))
+      (handler press {:type :mouse-moved
+                      :local-x 200})
+      (is (= maximum-group-spacing (:group-spacing @state-atom)))
+      (handler press {:type :mouse-released
+                      :local-x 200})
+      (is (false? (:group-spacing-dragging? @state-atom)))
+      (handler press {:type :mouse-moved
+                      :local-x 100})
+      (is (= maximum-group-spacing (:group-spacing @state-atom))))))
 
 (defn- visualization-toggle-chip
   [state-atom key label font]
@@ -4566,8 +4669,8 @@
                         (layouts/vertically-2 {}
                                               (layouts/superimpose
                                                ;; The tab buttons wrap before the
-                                               ;; search, clear and close buttons
-                                               ;; so that they do not overlap.
+                                               ;; search and close buttons so
+                                               ;; that they do not overlap.
                                                (layouts/with-maximum-size
                                                  (max 100
                                                       (- (:canvas-width state)
@@ -4582,8 +4685,9 @@
                                                        {}
                                                        (remove nil?
                                                                [(search-box state-atom font)
-                                                                (clear-tab-button state-atom font)
                                                                 (filter-panel-toggle-button state-atom font)]))))
+                                              (layouts/flow
+                                               (clear-tab-button state-atom font))
                                               (tab-content state-atom font)))))))))
 
 (deftest test-tab-buttons-do-not-overlap-the-clear-button
@@ -4629,7 +4733,9 @@
                     (or (not= (:y tab-node) (:y clear-button))
                         (<= (+ (:x tab-node) (:width tab-node))
                             (:x clear-button))))
-                  tab-nodes)))))
+                  tab-nodes))
+      (testing "the clear button is below the tab buttons"
+        (is (every? #(> (:y clear-button) (:y %)) tab-nodes))))))
 
 (defn- view-call-functions
   "Returns the functions of the view calls in the view."
@@ -4987,10 +5093,11 @@
         (is (some? (x-of [:tab :filters])))
         (is (< (x-of [:tab :group-layout])
                (x-of [:tab :filters]))))
-      (testing "the clear and close buttons are on the right edge"
-        (is (> (x-of [:clear-tab :group-layout]) 700))
-        (is (> (x-of :close-filter-panel)
-               (x-of [:clear-tab :group-layout])))))))
+      (testing "the close button is on the right edge"
+        (is (> (x-of :close-filter-panel) 700)))
+      (testing "the clear button is below the tab headers"
+        (is (> (:y (get nodes-by-local-id [:clear-tab :group-layout]))
+               (:y (get nodes-by-local-id [:tab :group-layout]))))))))
 (deftest test-tabbed-panel-places-the-search-box-right-of-the-tabs
   (with-bindings (application/create-event-handling-state)
     (let [panel (tabbed-panel
@@ -5018,11 +5125,62 @@
       (testing "the search box is to the right of the tabs"
         (is (> (:x (get nodes-by-local-id :var-search))
                (right-edge [:tab :cart]))))
-      (testing "the clear and close buttons are to the right of the search box"
+      (testing "the close button is to the right of the search box"
         (is (<= (right-edge :var-search)
-                (:x (get nodes-by-local-id [:clear-tab :group-layout]))))
-        (is (<= (right-edge [:clear-tab :group-layout])
-                (:x (get nodes-by-local-id :close-filter-panel))))))))
+                (:x (get nodes-by-local-id :close-filter-panel)))))
+      (testing "the clear button is below the tab headers"
+        (is (> (:y (get nodes-by-local-id [:clear-tab :group-layout]))
+               (:y (get nodes-by-local-id [:tab :group-layout]))))))))
+
+(defn- spring-scene-wheel-event-handler
+  "Scrolls the graph with the wheel. The handler is on the root of the scene,
+  so it also receives the wheel events that happen over the bottom panel. An
+  event that a scrollable panel already handled is left alone."
+  [state-atom _node event]
+  (if (and (= :mouse-wheel-rotated (:type event))
+           (not= :going-down (:handling-phase event))
+           (not (:handled? event))
+           (not (:meta event))
+           (some? (:scroll-state-atom @state-atom)))
+    (let [amount (* 10 (or (:precise-wheel-rotation event) 0))
+          scroll-state-atom (:scroll-state-atom @state-atom)
+          scroll (if (:horizontal? event)
+                   (update @scroll-state-atom :x - amount)
+                   (update @scroll-state-atom :y - amount))]
+      (reset! scroll-state-atom scroll)
+      (assoc event :handled? true))
+    event))
+
+(deftest test-spring-scene-wheel-event-handler
+  (let [scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+        state-atom (dependable-atom/atom {:scroll-state-atom scroll-state-atom})
+        handler (partial spring-scene-wheel-event-handler state-atom nil)]
+    (testing "scrolls vertically"
+      (is (true? (:handled? (handler {:type :mouse-wheel-rotated
+                                      :handling-phase :coming-up
+                                      :precise-wheel-rotation 2.0}))))
+      (is (= {:x 0 :y -20.0} @scroll-state-atom)))
+    (testing "scrolls horizontally with shift"
+      (handler {:type :mouse-wheel-rotated
+                :handling-phase :coming-up
+                :precise-wheel-rotation 1.0
+                :horizontal? true})
+      (is (= {:x -10.0 :y -20.0} @scroll-state-atom)))
+    (testing "does not scroll twice when a child handled the wheel"
+      (is (= {:type :mouse-wheel-rotated
+              :handling-phase :coming-up
+              :precise-wheel-rotation 1.0
+              :handled? true}
+             (handler {:type :mouse-wheel-rotated
+                       :handling-phase :coming-up
+                       :precise-wheel-rotation 1.0
+                       :handled? true})))
+      (is (= {:x -10.0 :y -20.0} @scroll-state-atom)))
+    (testing "does not scroll during the descent"
+      (handler {:type :mouse-wheel-rotated
+                :handling-phase :going-down
+                :precise-wheel-rotation 1.0})
+      (is (= {:x -10.0 :y -20.0} @scroll-state-atom)))))
 
 (defn- spring-scene
   [state-atom]
@@ -5038,10 +5196,11 @@
     ;; compilation paths of the graph stay the same when the panel appears or
     ;; disappears. Otherwise every node in the graph would be compiled again
     ;; and the rendered label images could not be reused.
-    (layouts/superimpose graph-scene
-                         (when (or (seq (:tags state))
-                                   (seq (:vars state)))
-                           [panel-with-search-suggestions state-atom]))))
+    (assoc (layouts/superimpose graph-scene
+                                (when (or (seq (:tags state))
+                                          (seq (:vars state)))
+                                  [panel-with-search-suggestions state-atom]))
+           :mouse-event-handler [spring-scene-wheel-event-handler state-atom])))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
   (let [state-atom (dependable-atom/atom
@@ -5202,6 +5361,7 @@
                               :show-var-tags? true
                               :group-spacing 1.0
                               :applied-group-spacing 1.0
+                              :group-spacing-dragging? false
                               :var-metadata (var-metadata/metadata-by-var var-definitions)
                               :namespace-var-counts (var-metadata/namespace-var-counts vars)
                               :dependencies-by-var (dependencies-by-var-for-edges edges vars)
