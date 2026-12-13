@@ -3525,7 +3525,8 @@
                                                  :character "a"
                                                  :phase :descent}))))))
 
-(def ^:private search-box-color [0.3 0.3 0.35])
+(def ^:private search-box-border-color [0.55 0.55 0.6])
+(def ^:private search-box-border-line-width 2)
 (def ^:private search-box-width 200)
 (def ^:private search-hint-color [0.65 0.65 0.7])
 
@@ -3561,19 +3562,36 @@
 
 (defn- search-box
   "Returns the search box that is shown to the right of the tab headers. The
-  box searches the vars by their fully qualified names."
+  box searches the vars by their fully qualified names. It is drawn with an
+  edge line only, without a background, and it has the same height as the chips
+  next to it."
   [state-atom font]
-  (assoc (layouts/box 5
-                      (visuals/rectangle-2 :fill-color search-box-color
-                                           :corner-arc-radius chip/corner-arc-radius)
-                      (layouts/superimpose
-                       (fill-width search-box-width
-                                   (search-text-field state-atom font))
-                       (when (string/blank? (:text (var-search @state-atom)))
-                         (assoc (chip/text "search vars" search-hint-color font)
-                                :local-id :var-search-hint))))
+  (assoc (layouts/with-margin
+           chip/outer-margin
+           (layouts/box 10
+                        (visuals/rectangle-2 :fill-color nil
+                                             :draw-color search-box-border-color
+                                             :line-width search-box-border-line-width
+                                             :corner-arc-radius chip/corner-arc-radius)
+                        (layouts/superimpose
+                         (fill-width search-box-width
+                                     (search-text-field state-atom font))
+                         (when (string/blank? (:text (var-search @state-atom)))
+                           (assoc (chip/text "search vars" search-hint-color font)
+                                  :local-id :var-search-hint)))))
          :local-id :var-search
          :keyboard-event-handler [search-box-keyboard-event-handler state-atom]))
+
+(deftest test-search-box-has-no-background-and-a-border-line
+  (with-bindings (application/create-event-handling-state)
+    (let [state-atom (dependable-atom/atom {:vars [["example.a" "alpha"]]
+                                            :version 0})
+          box (search-box state-atom (visuals/default-font))
+          rectangle (first (filter #(= :flow-gl.gui.visuals/rectangle (:type %))
+                                   (tree-seq coll? seq box)))]
+      (is (nil? (:fill-color rectangle)))
+      (is (= search-box-border-color (:draw-color rectangle)))
+      (is (= search-box-border-line-width (:line-width rectangle))))))
 
 (deftest test-search-box-has-a-text-field-and-a-keyboard-handler
   (with-bindings (application/create-event-handling-state)
