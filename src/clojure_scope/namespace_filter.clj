@@ -27,6 +27,18 @@
                       ["example.b" "z"]])))
   (is (= [] (namespaces []))))
 
+(defn namespace-label
+  "Returns the label of a namespace with the number of its vars after the
+  namespace name."
+  [namespace var-count]
+  (if (some? var-count)
+    (str namespace " " var-count)
+    namespace))
+
+(deftest test-namespace-label
+  (is (= "example.a 3" (namespace-label "example.a" 3)))
+  (is (= "example.a" (namespace-label "example.a" nil))))
+
 (defn var-indices-for-namespaces
   "Returns the indices of the vars that belong to one of the namespaces."
   [vars namespaces]
@@ -250,18 +262,20 @@
              (chip-selection/disabled-namespaces @state-atom :filters))))))
 
 (defn- create-namespace-chip
-  [state-atom tab namespace color selected? disabled? font]
-  (chip/node [:namespace namespace]
-             color
-             selected?
-             disabled?
-             (chip/text namespace chip/text-color font)
-             (fn [node event]
-               (namespace-chip-mouse-event-handler state-atom
-                                                   tab
-                                                   namespace
-                                                   node
-                                                   event))))
+  ([state-atom tab namespace color selected? disabled? font]
+   (create-namespace-chip state-atom tab namespace color selected? disabled? font nil))
+  ([state-atom tab namespace color selected? disabled? font var-count]
+   (chip/node [:namespace namespace]
+              color
+              selected?
+              disabled?
+              (chip/text (namespace-label namespace var-count) chip/text-color font)
+              (fn [node event]
+                (namespace-chip-mouse-event-handler state-atom
+                                                    tab
+                                                    namespace
+                                                    node
+                                                    event)))))
 
 (defn namespace-filter-list
   "Returns the chips of the namespaces for the tab. On the group layout tab a
@@ -270,9 +284,11 @@
   tab a shift click disables the namespace and the other clicks select or
   deselect it."
   [state-atom tab namespace-colors font]
-  (let [{:keys [vars]} @state-atom
+  (let [{:keys [vars namespace-var-counts]} @state-atom
         selected (chip-selection/namespaces @state-atom tab)
-        disabled (chip-selection/disabled-namespaces @state-atom tab)]
+        disabled (chip-selection/disabled-namespaces @state-atom tab)
+        var-counts (merge (frequencies (map first vars))
+                          namespace-var-counts)]
     (layouts/with-margins 0 0 8 0
       (apply layouts/flow
              (map (fn [namespace]
@@ -280,7 +296,8 @@
                      (get namespace-colors namespace fallback-color)
                      (contains? selected namespace)
                      (contains? disabled namespace)
-                     font])
+                     font
+                     (get var-counts namespace)])
                   (namespaces vars))))))
 
 (deftest test-namespace-filter-list-contains-a-chip-for-each-namespace

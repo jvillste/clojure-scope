@@ -1376,6 +1376,42 @@
     (is (= :b (:selected-var @state-atom)))
     (is (= 1 (:selected-index @state-atom)))))
 
+(defn- var-edge-pairs
+  "Returns the edges as pairs of vars instead of pairs of node indices."
+  [edges vars]
+  (mapv (fn [[from-index to-index]]
+          [(nth vars from-index)
+           (nth vars to-index)])
+        edges))
+
+(deftest test-var-edge-pairs
+  (is (= [[:a :b] [:b :c]]
+         (var-edge-pairs [[0 1] [1 2]] [:a :b :c]))))
+
+(defn- dependencies-by-var-for-edges
+  "Returns the immediate dependencies of every var in the edges."
+  [edges vars]
+  (reduce (fn [dependencies [dependent dependency]]
+            (update dependencies dependent (fnil conj []) dependency))
+          {}
+          (var-edge-pairs edges vars)))
+
+(deftest test-dependencies-by-var-for-edges
+  (is (= {:a [:b] :b [:c]}
+         (dependencies-by-var-for-edges [[0 1] [1 2]] [:a :b :c]))))
+
+(defn- dependents-by-var-for-edges
+  "Returns the immediate dependents of every var in the edges."
+  [edges vars]
+  (reduce (fn [dependents [dependent dependency]]
+            (update dependents dependency (fnil conj []) dependent))
+          {}
+          (var-edge-pairs edges vars)))
+
+(deftest test-dependents-by-var-for-edges
+  (is (= {:b [:a] :c [:b]}
+         (dependents-by-var-for-edges [[0 1] [1 2]] [:a :b :c]))))
+
 (defn- dependency-neighbours
   "Returns the dependencies of every node index."
   [node-count edges]
@@ -2442,14 +2478,91 @@
            (tags-of-var tags #{1})))
     (is (= [] (tags-of-var tags #{})))))
 
+(defn- visualization-flag
+  "Returns the value of a visualization toggle. The toggles are on by default."
+  [state key]
+  (not (false? (get state key true))))
+
+(deftest test-visualization-flag
+  (is (true? (visualization-flag {} :show-var-labels?)))
+  (is (true? (visualization-flag {:show-var-labels? true} :show-var-labels?)))
+  (is (false? (visualization-flag {:show-var-labels? false} :show-var-labels?))))
+
+(defn- var-counts-string
+  "Returns the line count, the immediate dependency count and the immediate
+  dependent count of the var separated with slashes."
+  [state var]
+  (str (or (get-in state [:var-metadata var :line-count]) 0)
+       "/"
+       (count (get (:dependencies-by-var state) var []))
+       "/"
+       (count (get (:dependents-by-var state) var []))))
+
+(deftest test-var-counts-string
+  (is (= "10/1/3"
+         (var-counts-string {:var-metadata {["example.a" "x"] {:line-count 10}}
+                             :dependencies-by-var {["example.a" "x"] [["example.a" "y"]]}
+                             :dependents-by-var {["example.a" "x"] [["example.a" "z"]
+                                                                    ["example.a" "w"]
+                                                                    ["example.a" "v"]]}}
+                            ["example.a" "x"])))
+  (is (= "0/0/0" (var-counts-string {} ["example.a" "x"]))))
+
+(defn- var-name-line
+  "Returns the first line of a var label: the defining form, the var name and
+  the counts of the var."
+  [state var]
+  (let [metadata (get (:var-metadata state) var)
+        defining-form (:defining-form metadata)]
+    (str (when defining-form
+           (str defining-form " "))
+         (second var)
+         (when (and metadata
+                    (visualization-flag state :show-var-counts?))
+           (str " " (var-counts-string state var))))))
+
+(deftest test-var-name-line
+  (let [var ["example.a" "x"]]
+    (is (= "defn x 1/1/2"
+           (var-name-line {:var-metadata {var {:defining-form "defn"
+                                               :line-count 1}}
+                           :dependencies-by-var {var [["example.a" "y"]]}
+                           :dependents-by-var {var [["example.a" "z"]
+                                                    ["example.a" "w"]]}}
+                          var)))
+    (is (= "x" (var-name-line {} var)))
+    (is (= "defn x"
+           (var-name-line {:var-metadata {var {:defining-form "defn"
+                                               :line-count 4}}
+                           :show-var-counts? false}
+                          var)))))
+
+(defn- var-namespace-line
+  "Returns the second line of a var label: the visibility and the namespace."
+  [state var]
+  (when (visualization-flag state :show-var-namespaces?)
+    (let [visibility (get-in state [:var-metadata var :visibility])]
+      (str (when visibility
+             (str visibility " "))
+           (first var)))))
+
+(deftest test-var-namespace-line
+  (let [var ["example.a" "x"]]
+    (is (= "private example.a"
+           (var-namespace-line {:var-metadata {var {:visibility "private"}}}
+                               var)))
+    (is (= "example.a" (var-namespace-line {} var)))
+    (is (nil? (var-namespace-line {:show-var-namespaces? false} var)))))
+
 (defn- label-content
-  "Builds the scene graph of a var label: the var name, the namespace and the
-  tags of the var."
+  "Builds the scene graph of a var label: the defining form, the var name and
+  its counts, the visibility and namespace and the tags of the var."
   ([state-atom var color var-tags tag-colors]
    (label-content state-atom var color var-tags tag-colors
                   label-mouse-event-handler))
   ([state-atom var color var-tags tag-colors event-handler]
-   (let [mouse-event-handler (fn [node event]
+   (let [state @state-atom
+         mouse-event-handler (fn [node event]
                                (event-handler state-atom var node event))
          label-text (fn [string font]
                       (assoc (text string color font)
@@ -2457,8 +2570,11 @@
                              :can-gain-focus? true))]
      (assoc (layouts/with-margins 10 0 0 10
               (layouts/vertically-2 {}
-                                    (label-text (str (second var)) (spring-graph-font))
-                                    (label-text (str (first var)) (small-spring-graph-font))
+                                    (label-text (var-name-line state var)
+                                                (spring-graph-font))
+                                    (when-let [namespace-line (var-namespace-line state var)]
+                                      (label-text namespace-line
+                                                  (small-spring-graph-font)))
                                     (when (seq var-tags)
                                       (apply layouts/flow
                                              (map (fn [tag-definition]
@@ -2663,7 +2779,9 @@
   [state group-key]
   (cond
     (string? group-key)
-    group-key
+    (namespace-filter/namespace-label
+     group-key
+     (get (:namespace-var-counts state) group-key))
 
     (number? group-key)
     (or (some (fn [tag]
@@ -2681,6 +2799,10 @@
 (deftest test-group-label-text
   (let [state {:tags [{:id 1 :label "layout"}]}]
     (is (= "example.a" (group-label-text state "example.a")))
+    (testing "a namespace label shows the number of its vars"
+      (is (= "example.a 3"
+             (group-label-text (assoc state :namespace-var-counts {"example.a" 3})
+                               "example.a"))))
     (is (= "layout" (group-label-text state 1)))
     (is (= "7" (group-label-text state 7)))
     (is (= "ungrouped" (group-label-text state :ungrouped)))
@@ -2823,7 +2945,8 @@
         (graph-content-transform canvas-width canvas-height
                                  positions node-count scale)]
     (if (and settled? positions-array)
-      (let [label-node-indices (->> (labelled-node-indices node-count scale)
+      (let [label-node-indices (->> (when (visualization-flag state :show-var-labels?)
+                                      (labelled-node-indices node-count scale))
                                     (filter visible-nodes)
                                     sort)
             tag-colors-by-id (tag/tag-colors tags)
@@ -4608,7 +4731,9 @@
                               :node-distance graph-node-distance
                               :position-lock (Object.)
                               :var-metadata (var-metadata/metadata-by-var var-definitions)
-                              :namespace-var-counts (var-metadata/namespace-var-counts vars)}
+                              :namespace-var-counts (var-metadata/namespace-var-counts vars)
+                              :dependencies-by-var (dependencies-by-var-for-edges edges vars)
+                              :dependents-by-var (dependents-by-var-for-edges edges vars)}
                              (tag/initial-state)))]
       (copy-positions! (:positions layout) (nth front-segments 0) node-count)
       (if (pos? node-count)
