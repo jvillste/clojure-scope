@@ -2176,6 +2176,31 @@
       (.setDaemon true)
       (.start))))
 
+(defn- handle-var-click!
+  "Handles a click on a var together with the shift and command modifier
+  keys. The var and the vars at its nearest hop are added to the cart. Returns
+  true when the click was handled and false when the caller should handle the
+  plain click."
+  [state-atom var event]
+  (cond
+    (and (:shift event) (chip/command-click? event))
+    (do
+      (add-neighbour-hop-vars! state-atom var :both)
+      true)
+
+    (:shift event)
+    (do
+      (add-neighbour-hop-vars! state-atom var :dependencies)
+      true)
+
+    (chip/command-click? event)
+    (do
+      (toggle-cart-var! state-atom var)
+      true)
+
+    :else
+    false))
+
 (defn- label-mouse-event-handler
   [state-atom var _node event]
   ;; The click is handled only when the label is the target of the click, so
@@ -2184,17 +2209,7 @@
                       (not= :going-down (:handling-phase event)))]
     (when (and clicked?
                (some? (var-index @state-atom var)))
-      (cond
-        (and (:shift event) (chip/command-click? event))
-        (add-neighbour-hop-vars! state-atom var :both)
-
-        (:shift event)
-        (add-neighbour-hop-vars! state-atom var :dependencies)
-
-        (chip/command-click? event)
-        (toggle-cart-var! state-atom var)
-
-        :else
+      (when-not (handle-var-click! state-atom var event)
         (select-var! state-atom var)))
     (if clicked?
       :stop
@@ -3410,12 +3425,60 @@
                             :cart-content))))))
 
 (defn- cart-label-mouse-event-handler
+  "Handles a click on a var in the cart. A plain click makes the var the
+  active var of the cart. Shift and command clicks change the cart like the
+  clicks on a var in the graph."
   [state-atom var _node event]
   (if (= :mouse-clicked (:type event))
     (do
-      (activate-cart-var! state-atom var)
+      (when-not (handle-var-click! state-atom var event)
+        (activate-cart-var! state-atom var))
       :stop)
     event))
+
+(deftest test-shift-click-cart-entry-adds-the-nearest-hop-vars-to-the-cart
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c :d]
+                                          :edges [[0 1] [1 2] [1 3]]
+                                          :cart [:d :a]
+                                          :selected-var :a
+                                          :selected-index 1
+                                          :version 0})
+        shift-click {:type :mouse-clicked
+                     :shift true}]
+    (testing "adds the dependencies of the clicked var"
+      (cart-label-mouse-event-handler state-atom :a nil shift-click)
+      (is (= [:d :a :b] (:cart @state-atom)))
+      (is (= :a (:selected-var @state-atom))))
+    (testing "a second shift click adds the next hop"
+      (cart-label-mouse-event-handler state-atom :a nil shift-click)
+      (is (= [:d :a :b :c] (:cart @state-atom)))
+      (is (= :a (:selected-var @state-atom))))))
+
+(deftest test-shift-command-click-cart-entry-adds-dependencies-and-dependents
+  (let [state-atom (dependable-atom/atom {:vars [:a :b :c :d]
+                                          :edges [[3 0] [0 1] [1 2]]
+                                          :cart [:a]
+                                          :selected-var :a
+                                          :selected-index 0
+                                          :version 0})]
+    (cart-label-mouse-event-handler state-atom :a nil
+                                    {:type :mouse-clicked
+                                     :shift true
+                                     :meta true})
+    (is (= [:a :b :d] (:cart @state-atom)))
+    (is (= :a (:selected-var @state-atom)))))
+
+(deftest test-command-click-cart-entry-removes-the-var-from-the-cart
+  (let [state-atom (dependable-atom/atom {:vars [:a :b]
+                                          :cart [:a :b]
+                                          :selected-var :b
+                                          :selected-index 1
+                                          :version 0})]
+    (cart-label-mouse-event-handler state-atom :a nil
+                                    {:type :mouse-clicked
+                                     :meta true})
+    (is (= [:b] (:cart @state-atom)))
+    (is (= :b (:selected-var @state-atom)))))
 
 (defn- cart-entry
   "Returns the label of the var as it is drawn in the graph. Clicking the label
