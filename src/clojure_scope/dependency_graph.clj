@@ -2488,6 +2488,22 @@
   (is (true? (visualization-flag {:show-var-labels? true} :show-var-labels?)))
   (is (false? (visualization-flag {:show-var-labels? false} :show-var-labels?))))
 
+(defn- toggle-visualization-option!
+  [state-atom key]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc key (not (visualization-flag state key)))
+               (update :version inc)))))
+
+(deftest test-toggle-visualization-option
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (toggle-visualization-option! state-atom :show-var-labels?)
+    (is (false? (visualization-flag @state-atom :show-var-labels?)))
+    (is (= 1 (:version @state-atom)))
+    (toggle-visualization-option! state-atom :show-var-labels?)
+    (is (true? (visualization-flag @state-atom :show-var-labels?)))))
+
 (defn- var-counts-string
   "Returns the line count, the immediate dependency count and the immediate
   dependent count of the var separated with slashes."
@@ -3376,7 +3392,8 @@
   [{:id :group-layout :label "group layout"}
    {:id :filters :label "filters"}
    {:id :cart :label "cart"}
-   {:id :tags :label "tags"}])
+   {:id :tags :label "tags"}
+   {:id :visualization :label "visualization"}])
 
 (defn- available-tabs
   "Returns the tabs that are shown. The tags tab is shown only when a var is
@@ -3454,9 +3471,9 @@
          (active-tab {:active-tab :tags}))))
 
 (deftest test-available-tabs
-  (is (= [:group-layout :filters :cart]
+  (is (= [:group-layout :filters :cart :visualization]
          (mapv :id (available-tabs {}))))
-  (is (= [:group-layout :filters :cart :tags]
+  (is (= [:group-layout :filters :cart :tags :visualization]
          (mapv :id (available-tabs {:selected-var ["example.a" "x"]})))))
 
 (deftest test-clear-tab-button-clears-the-chips-of-the-tab
@@ -4070,6 +4087,42 @@
         (is (= (:y search-box)
                (+ (:y dropdown) (:height dropdown))))))))
 
+(def ^:private visualization-toggle-color [0.30 0.50 0.38])
+
+(defn- visualization-toggle-chip
+  [state-atom key label font]
+  (chip/node [:visualization-toggle key]
+             visualization-toggle-color
+             (visualization-flag @state-atom key)
+             (chip/text label chip/text-color font)
+             (fn [_node event]
+               (if (= :mouse-clicked (:type event))
+                 (do
+                   (toggle-visualization-option! state-atom key)
+                   :stop)
+                 event))))
+
+(deftest test-visualization-toggle-chip-toggles-the-option
+  (let [state-atom (dependable-atom/atom {:version 0})
+        chip (visualization-toggle-chip state-atom
+                                        :show-var-labels?
+                                        "var labels"
+                                        (visuals/default-font))]
+    (is (= :stop ((:mouse-event-handler chip) chip {:type :mouse-clicked})))
+    (is (false? (visualization-flag @state-atom :show-var-labels?)))
+    (is (= :stop ((:mouse-event-handler chip) chip {:type :mouse-clicked})))
+    (is (true? (visualization-flag @state-atom :show-var-labels?)))))
+
+(defn- visualization-tab-content
+  [state-atom font]
+  (layouts/flow
+   [visualization-toggle-chip state-atom :show-var-labels?
+    "var labels" font]
+   [visualization-toggle-chip state-atom :show-var-namespaces?
+    "var namespaces" font]
+   [visualization-toggle-chip state-atom :show-var-counts?
+    "var counts" font]))
+
 (defn- tab-content
   [state-atom font]
   (case (active-tab @state-atom)
@@ -4106,6 +4159,10 @@
     :tags
     {:local-id :tags-content
      :node (tag/tag-list state-atom font)}
+
+    :visualization
+    {:local-id :visualization-content
+     :node (visualization-tab-content state-atom font)}
 
     nil))
 
@@ -4185,7 +4242,7 @@
                                        (= :tab (first local-id)))
                               node))
                           placed-nodes-by-local-id)]
-      (is (= 4 (count tab-nodes)))
+      (is (= 5 (count tab-nodes)))
       (is (every? (fn [tab-node]
                     (or (not= (:y tab-node) (:y clear-button))
                         (<= (+ (:x tab-node) (:width tab-node))
@@ -4225,7 +4282,7 @@
                  :version 0}))
         local-ids (set (keep :local-id
                              (filter map? (tree-seq coll? seq panel))))]
-    (is (= #{:group-layout :filters :cart} (tab-view-calls panel)))
+    (is (= #{:group-layout :filters :cart :visualization} (tab-view-calls panel)))
     (is (contains? local-ids [:clear-tab :group-layout]))
     (is (contains? local-ids :close-filter-panel))
     (is (not (contains? local-ids [:clear-tab :cart])))))
@@ -4245,9 +4302,9 @@
                               :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                               :version 0}
                              state))))]
-    (is (= #{:group-layout :filters :cart}
+    (is (= #{:group-layout :filters :cart :visualization}
            (tab-view-calls (panel-for {}))))
-    (is (= #{:group-layout :filters :cart :tags}
+    (is (= #{:group-layout :filters :cart :tags :visualization}
            (tab-view-calls (panel-for {:selected-var ["example.a" "x"]}))))
     (testing "the cart content is shown only in the cart tab"
       (let [content-shown? (fn [panel local-id]
@@ -4730,6 +4787,9 @@
                               :layout layout
                               :node-distance graph-node-distance
                               :position-lock (Object.)
+                              :show-var-labels? true
+                              :show-var-namespaces? true
+                              :show-var-counts? true
                               :var-metadata (var-metadata/metadata-by-var var-definitions)
                               :namespace-var-counts (var-metadata/namespace-var-counts vars)
                               :dependencies-by-var (dependencies-by-var-for-edges edges vars)
