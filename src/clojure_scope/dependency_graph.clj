@@ -5183,7 +5183,7 @@
                :positions-array (float-array 0)
                :simulation-running? false))
       (with-meta
-        (fn [_dependency-graph]
+        (fn [_dependency-graph & _options]
           (let [state @state-atom
                 {:keys [settled? last-window-width last-window-height scroll-state-atom
                         canvas-width canvas-height]} state
@@ -5227,6 +5227,12 @@
                 (apply-group-layout! state-atom signature true)))
             (spring-scene state-atom)))
         {::state-atom state-atom}))))
+
+(deftest test-spring-view-returned-view-accepts-the-options
+  (with-redefs [state/load-state! (fn [])]
+    (let [view-function (spring-view [] {:var-definitions []})]
+      (is (fn? view-function))
+      (is (some? (view-function [] {}))))))
 
 (defn analyze! [source-directory]
   (def clj-kondo-analysis (clojure-scope/clj-kondo-analysis source-directory
