@@ -4336,6 +4336,7 @@
 (def ^:private group-spacing-slider-height 28)
 (def ^:private group-spacing-slider-padding 10.0)
 (def ^:private group-spacing-slider-knob-radius 9.0)
+(def ^:private group-spacing-wheel-step 0.1)
 
 (defn- clamp-group-spacing
   [spacing]
@@ -4486,6 +4487,16 @@
              local-x (:local-x event)
              dragging? (boolean (:group-spacing-dragging? @state-atom))]
          (cond
+           (= :mouse-wheel-rotated event-type)
+           (do
+             (set-group-spacing! state-atom
+                                 (+ (or (:group-spacing @state-atom) 1.0)
+                                    (* group-spacing-wheel-step
+                                       (or (:precise-wheel-rotation event)
+                                           (:wheel-rotation event)
+                                           0))))
+             :stop)
+
            (and (= :mouse-pressed event-type)
                 (number? local-x))
            (do
@@ -4539,7 +4550,24 @@
       (is (false? (:group-spacing-dragging? @state-atom)))
       (handler press {:type :mouse-moved
                       :local-x 100})
-      (is (= maximum-group-spacing (:group-spacing @state-atom))))))
+      (is (= maximum-group-spacing (:group-spacing @state-atom))))
+    (testing "vertical wheel rotates the slider"
+      (set-group-spacing! state-atom 1.0)
+      (is (= :stop
+             (handler press {:type :mouse-wheel-rotated
+                             :precise-wheel-rotation 1.0})))
+      (is (< (Math/abs (- (:group-spacing @state-atom)
+                          (+ 1.0 group-spacing-wheel-step)))
+             1.0e-9)))
+    (testing "horizontal wheel rotates the slider too"
+      (set-group-spacing! state-atom 1.0)
+      (is (= :stop
+             (handler press {:type :mouse-wheel-rotated
+                             :horizontal? true
+                             :precise-wheel-rotation -1.0})))
+      (is (< (Math/abs (- (:group-spacing @state-atom)
+                          (- 1.0 group-spacing-wheel-step)))
+             1.0e-9)))))
 
 (defn- visualization-toggle-chip
   [state-atom key label font]
@@ -4592,41 +4620,41 @@
   (case (active-tab @state-atom)
     :group-layout
     (layouts/vertically-2 {}
-                          (tag/tag-filter-list state-atom :group-layout font)
-                          (namespace-filter/namespace-filter-list
+                          [tag/tag-filter-list state-atom :group-layout font]
+                          [namespace-filter/namespace-filter-list
                            state-atom
                            :group-layout
                            (:namespace-colors @state-atom)
-                           font)
-                          (var-filter/defining-form-filter-list
-                            state-atom :group-layout font)
-                          (var-filter/visibility-filter-list
-                           state-atom :group-layout font))
+                           font]
+                          [var-filter/defining-form-filter-list
+                           state-atom :group-layout font]
+                          [var-filter/visibility-filter-list
+                           state-atom :group-layout font])
 
     :filters
     (layouts/vertically-2 {}
-                          (tag/tag-filter-list state-atom :filters font)
-                          (namespace-filter/namespace-filter-list
+                          [tag/tag-filter-list state-atom :filters font]
+                          [namespace-filter/namespace-filter-list
                            state-atom
                            :filters
                            (:namespace-colors @state-atom)
-                           font)
-                          (var-filter/defining-form-filter-list
-                            state-atom :filters font)
-                          (var-filter/visibility-filter-list
-                           state-atom :filters font))
+                           font]
+                          [var-filter/defining-form-filter-list
+                           state-atom :filters font]
+                          [var-filter/visibility-filter-list
+                           state-atom :filters font])
 
     :cart
     {:local-id :cart-content
-     :node (cart-tab-content state-atom font)}
+     :node [cart-tab-content state-atom font]}
 
     :tags
     {:local-id :tags-content
-     :node (tag/tag-list state-atom font)}
+     :node [tag/tag-list state-atom font]}
 
     :visualization
     {:local-id :visualization-content
-     :node (visualization-tab-content state-atom font)}
+     :node [visualization-tab-content state-atom font]}
 
     nil))
 
@@ -4663,11 +4691,13 @@
                                                 (apply layouts/horizontally-2
                                                        {}
                                                        (remove nil?
-                                                               [(search-box state-atom font)
-                                                                (filter-panel-toggle-button state-atom font)]))))
+                                                               [[search-box state-atom font]
+                                                                [filter-panel-toggle-button state-atom font]]))))
                                               (layouts/flow
-                                               (clear-tab-button state-atom font))
-                                              (tab-content state-atom font)))))))))
+                                               (when (contains? #{:group-layout :filters}
+                                                                (active-tab state))
+                                                 [clear-tab-button state-atom font]))
+                                              [tab-content state-atom font]))))))))
 
 (deftest test-tab-buttons-do-not-overlap-the-clear-button
   (with-bindings (application/create-event-handling-state)
@@ -4736,54 +4766,83 @@
               (tree-seq coll? seq view))))
 
 (deftest test-tabbed-panel-has-the-tabs-and-the-clear-button
-  (let [panel (tabbed-panel
-               (dependable-atom/atom
-                {:canvas-height 500
-                 :canvas-width 1000
-                 :tags [{:id 0 :label "first"}]
-                 :tag-associations {}
-                 :vars [["example.a" "x"]]
-                 :namespace-colors {}
-                 :active-tab :group-layout
-                 :filter-panel-hidden? false
-                 :version 0}))
-        local-ids (set (keep :local-id
-                             (filter map? (tree-seq coll? seq panel))))]
-    (is (= #{:group-layout :filters :cart :visualization} (tab-view-calls panel)))
-    (is (contains? local-ids [:clear-tab :group-layout]))
-    (is (contains? local-ids :close-filter-panel))
-    (is (not (contains? local-ids [:clear-tab :cart])))))
-
-(deftest test-tabbed-panel-shows-the-source-and-tags-tabs-only-with-a-selection
-  (let [panel-for (fn [state]
+  (let [panel-for (fn [active-tab]
                     (tabbed-panel
                      (dependable-atom/atom
-                      (merge {:canvas-height 500
-                              :canvas-width 1000
-                              :tags []
-                              :tag-associations {}
-                              :vars [["example.a" "x"]]
-                              :namespace-colors {}
-                              :active-tab :group-layout
-                              :filter-panel-hidden? false
-                              :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
-                              :version 0}
-                             state))))]
+                      {:canvas-height 500
+                       :canvas-width 1000
+                       :tags [{:id 0 :label "first"}]
+                       :tag-associations {}
+                       :vars [["example.a" "x"]]
+                       :namespace-colors {}
+                       :active-tab active-tab
+                       :filter-panel-hidden? false
+                       :version 0})))
+        panel (panel-for :group-layout)
+        view-functions (view-call-functions panel)]
+    (is (= #{:group-layout :filters :cart :visualization}
+           (tab-view-calls panel)))
+    (is (contains? view-functions clear-tab-button))
+    (is (contains? view-functions filter-panel-toggle-button))
+    (is (not (contains? (view-call-functions (panel-for :cart))
+                        clear-tab-button)))))
+
+(deftest test-panel-parts-are-view-calls
+  (let [state-atom (dependable-atom/atom
+                    {:canvas-height 500
+                     :canvas-width 1000
+                     :tags [{:id 0 :label "first"}]
+                     :tag-associations {}
+                     :vars [["example.a" "x"]]
+                     :namespace-colors {}
+                     :active-tab :filters
+                     :filter-panel-hidden? false
+                     :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                     :version 0})
+        font (small-spring-graph-font)
+        panel-functions (view-call-functions (tabbed-panel state-atom))
+        filter-functions (view-call-functions (tab-content state-atom font))]
+    (testing "the tabbed panel caches its independent parts as view calls"
+      (is (contains? panel-functions tab-content))
+      (is (contains? panel-functions search-box))
+      (is (contains? panel-functions filter-panel-toggle-button)))
+    (testing "the filter lists are view calls"
+      (is (contains? filter-functions tag/tag-filter-list))
+      (is (contains? filter-functions namespace-filter/namespace-filter-list))
+      (is (contains? filter-functions var-filter/defining-form-filter-list))
+      (is (contains? filter-functions var-filter/visibility-filter-list)))))
+
+(deftest test-tabbed-panel-shows-the-source-and-tags-tabs-only-with-a-selection
+  (let [base-state {:canvas-height 500
+                    :canvas-width 1000
+                    :tags []
+                    :tag-associations {}
+                    :vars [["example.a" "x"]]
+                    :namespace-colors {}
+                    :active-tab :group-layout
+                    :filter-panel-hidden? false
+                    :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                    :version 0}
+        state-atom-for (fn [state]
+                         (dependable-atom/atom (merge base-state state)))
+        panel-for (fn [state]
+                    (tabbed-panel (state-atom-for state)))
+        content-for (fn [state]
+                      (tab-content (state-atom-for state)
+                                   (small-spring-graph-font)))]
     (is (= #{:group-layout :filters :cart :visualization}
            (tab-view-calls (panel-for {}))))
     (is (= #{:group-layout :filters :cart :tags :visualization}
            (tab-view-calls (panel-for {:selected-var ["example.a" "x"]}))))
     (testing "the cart content is shown only in the cart tab"
-      (let [content-shown? (fn [panel local-id]
-                             (some (fn [node]
-                                     (and (map? node)
-                                          (= local-id (:local-id node))))
-                                   (tree-seq coll? seq panel)))]
-        (is (content-shown? (panel-for {:selected-var ["example.a" "x"]
-                                        :active-tab :cart})
-                            :cart-content))
-        (is (not (content-shown? (panel-for {:selected-var ["example.a" "x"]})
-                                 :cart-content)))))))
+      (let [content-shown? (fn [content view-function]
+                             (contains? (view-call-functions content)
+                                        view-function))]
+        (is (content-shown? (content-for {:selected-var ["example.a" "x"]
+                                          :active-tab :cart})
+                            cart-tab-content))
+        (is (not (content-shown? (content-for {:selected-var ["example.a" "x"]})
+                                 cart-tab-content)))))))
 
 (defn- cart-label-mouse-event-handler
   "Handles a click on a var in the cart. A plain click makes the var the
