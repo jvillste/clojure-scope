@@ -21,3 +21,8 @@ Pattern:
 ```bash
 clojure -M -e "(require 'YOUR.TEST.NS 'clojure.test) (clojure.test/test-vars [#'YOUR.TEST.NS/YOUR-TEST-NAME])"
 ```
+
+# screenshots
+
+After changing the UI, take and inspect screenshots using the
+clojure-scope.render namespace.
