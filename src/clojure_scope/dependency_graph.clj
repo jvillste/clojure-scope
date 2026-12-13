@@ -3981,7 +3981,7 @@
                                                  :character "a"
                                                  :phase :descent}))))))
 
-(def ^:private search-box-border-color [0.55 0.55 0.6])
+(def ^:private search-box-border-color [0.55 0.55 0.6 1.0])
 (def ^:private search-box-border-line-width 2)
 (def ^:private search-box-width 200)
 (def ^:private search-hint-color [0.65 0.65 0.7])
@@ -4047,6 +4047,7 @@
                                    (tree-seq coll? seq box)))]
       (is (nil? (:fill-color rectangle)))
       (is (= search-box-border-color (:draw-color rectangle)))
+      (is (= 4 (count (:draw-color rectangle))))
       (is (= search-box-border-line-width (:line-width rectangle))))))
 
 (deftest test-search-box-has-a-text-field-and-a-keyboard-handler
@@ -4366,7 +4367,7 @@
      :get-size (fn [_node available-width _available-height]
                  {:width available-width
                   :height group-spacing-slider-height})
-     :image-function-parameter-keys [:version :width :height]
+     :image-function-parameter-keys [:width :height :version :scale]
      :draw-function
      (fn [graphics width height _version _scale]
        (let [width (double width)
