@@ -5258,8 +5258,7 @@
 
   (reset! state/file-name "temp/clojure-scope-state.edn")
   (analyze! "src")
-  [spring-view (:dependency-graph analysis #_core-analysis)
-   {:var-definitions (:var-definitions analysis)}])
+  [spring-view (:dependency-graph analysis #_core-analysis)])
 
 #_(application/def-start tagging-view-demo)
 (application/def-start spring-view-demo)
