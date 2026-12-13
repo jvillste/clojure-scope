@@ -20,3 +20,12 @@
   - labels are shown for vars
   - namespaces are shown for vars
   - line count and reference counts are shown for vars
+
+# live layout tuning
+- add a slider to the visualization tab that changes the layout
+  simulation parameters so that the groups are laid out closer or
+  further apart from each other. When the parameter changes, the
+  simulation should start running starting from the current layout
+  with zero temperature until it settles. The graph should be animated
+  on the screen while the simulation runs. The parameter changes live
+  when the user drags the slider.
