@@ -182,18 +182,6 @@
               positions))
       positions)))
 
-(defn- clamped-to-radius
-  "Returns the positions moved to the given maximum distance from the origin."
-  [positions maximum-radius]
-  (mapv (fn [[x y]]
-          (let [radius (Math/hypot (double x) (double y))]
-            (if (> radius (double maximum-radius))
-              (let [scale (/ (double maximum-radius) radius)]
-                [(* scale (double x))
-                 (* scale (double y))])
-              [(double x) (double y)])))
-        positions))
-
 (defn- position-distance
   [[first-x first-y] [second-x second-y]]
   (Math/hypot (- (double first-x) (double second-x))
@@ -249,10 +237,8 @@
                                      target-radius (* 0.5
                                                       (double node-distance)
                                                       (Math/sqrt (double (count node-indices))))
-                                     positions (clamped-to-radius
-                                                (scaled-to-radius local-positions
-                                                                  target-radius)
-                                                (* 2.0 target-radius))]
+                                     positions (scaled-to-radius local-positions
+                                                                 target-radius)]
                                  {:node-indices node-indices
                                   :positions positions
                                   :radius target-radius}))
@@ -280,15 +266,10 @@
            center-scale (if (pos? nearest-neighbor-distance)
                           (/ desired-center-distance nearest-neighbor-distance)
                           1.0)
-           target-center-radius (* 0.5
-                                   desired-center-distance
-                                   (Math/sqrt (double (count groups-data))))
-           group-centers (clamped-to-radius
-                          (mapv (fn [[x y]]
-                                  [(* center-scale (double x))
-                                   (* center-scale (double y))])
-                                raw-group-centers)
-                          (* 2.0 target-center-radius))
+           group-centers (mapv (fn [[x y]]
+                                 [(* center-scale (double x))
+                                  (* center-scale (double y))])
+                               raw-group-centers)
            positions (vec (repeat node-count [0.0 0.0]))]
        (reduce (fn [positions [{:keys [node-indices] :as group} center]]
                  (reduce (fn [positions [node-index [x y]]]
