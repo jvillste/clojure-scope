@@ -4391,21 +4391,6 @@
   (is (= (- 200.0 group-spacing-slider-padding)
          (group-spacing-slider-handle-x 200.0 maximum-group-spacing))))
 
-(defn- group-spacing-slider-handle-at-position?
-  "True when the position hits the slider handle."
-  [width spacing x]
-  (<= (Math/abs (- (double x)
-                   (group-spacing-slider-handle-x width spacing)))
-      (+ group-spacing-slider-knob-radius 4.0)))
-
-(deftest test-group-spacing-slider-handle-at-position?
-  (let [width 200.0
-        handle-x (group-spacing-slider-handle-x width 1.0)]
-    (is (group-spacing-slider-handle-at-position? width 1.0 handle-x))
-    (is (group-spacing-slider-handle-at-position?
-         width 1.0 (+ handle-x group-spacing-slider-knob-radius)))
-    (is (not (group-spacing-slider-handle-at-position? width 1.0 0.0)))))
-
 (defn- set-group-spacing!
   [state-atom spacing]
   (let [spacing (clamp-group-spacing spacing)]
@@ -4502,10 +4487,11 @@
              dragging? (boolean (:group-spacing-dragging? @state-atom))]
          (cond
            (and (= :mouse-pressed event-type)
-                (number? local-x)
-                (group-spacing-slider-handle-at-position?
-                 (:width node) spacing local-x))
+                (number? local-x))
            (do
+             (set-group-spacing! state-atom
+                                 (group-spacing-at-position (:width node)
+                                                            local-x))
              (set-group-spacing-dragging! state-atom true)
              :stop)
 
@@ -4533,28 +4519,21 @@
                                           :version 0})
         slider (group-spacing-slider state-atom)
         press (assoc slider :width 200)
-        handler (:mouse-event-handler slider)
-        handle-x (group-spacing-slider-handle-x (:width press) 1.0)]
-    (testing "a move without a pressed handle does not change the spacing"
+        handler (:mouse-event-handler slider)]
+    (testing "a move without a pressed button does not change the spacing"
       (handler press {:type :mouse-moved
                       :local-x 0})
       (is (= 1.0 (:group-spacing @state-atom)))
       (is (not (:group-spacing-dragging? @state-atom))))
-    (testing "pressing outside the handle does not start dragging"
+    (testing "pressing anywhere on the slider sets the value and starts dragging"
       (handler press {:type :mouse-pressed
                       :local-x 0})
-      (is (not (:group-spacing-dragging? @state-atom)))
-      (is (= 1.0 (:group-spacing @state-atom))))
-    (testing "dragging starts from the handle and stops on release"
-      (handler press {:type :mouse-pressed
-                      :local-x handle-x})
       (is (true? (:group-spacing-dragging? @state-atom)))
-      (handler press {:type :mouse-moved
-                      :local-x 0})
       (is (= minimum-group-spacing (:group-spacing @state-atom)))
       (handler press {:type :mouse-moved
                       :local-x 200})
-      (is (= maximum-group-spacing (:group-spacing @state-atom)))
+      (is (= maximum-group-spacing (:group-spacing @state-atom))))
+    (testing "releasing stops the following"
       (handler press {:type :mouse-released
                       :local-x 200})
       (is (false? (:group-spacing-dragging? @state-atom)))
