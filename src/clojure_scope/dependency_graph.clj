@@ -22,6 +22,7 @@
    [flow-gl.gui.visuals :as visuals]
    [fungl.application :as application]
    [fungl.color :as color]
+   [fungl.component.text-area :as text-area]
    [fungl.dependable-atom :as dependable-atom]
    [fungl.layout :as layout]
    [fungl.layout.placing :as placing]
@@ -412,7 +413,7 @@
 
 (declare clear-var-selection! apply-group-layout!
          current-group-layout-signature drag-event-handler
-         cart-tab-content toggle-filter-panel!)
+         cart-tab-content toggle-filter-panel! tabbed-panel)
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
   (cond
@@ -3233,6 +3234,579 @@
                                   :version 0})
                                 (visuals/default-font))))))
 
+;;; ---------------------------------------------------------------------------
+;;; Var search
+;;; ---------------------------------------------------------------------------
+
+(def ^:private maximum-suggestion-count 4)
+
+(defn matching-vars
+  "Returns the vars whose fully qualified name matches the query, the best
+  matches first. A var matches when the query is its prefix or occurs in the
+  name or in the namespace. A blank query matches nothing."
+  [vars query & [{:keys [limit]
+                  :or {limit maximum-suggestion-count}}]]
+  (let [lower-query (string/lower-case (or query ""))]
+    (if (string/blank? lower-query)
+      []
+      (->> vars
+           (keep (fn [var]
+                   (let [label (var-label var)
+                         lower-label (string/lower-case label)]
+                     (cond
+                       (string/starts-with? lower-label lower-query)
+                       [0 label var]
+
+                       (string/includes? lower-label (str "/" lower-query))
+                       [1 label var]
+
+                       (string/includes? lower-label lower-query)
+                       [2 label var]))))
+           (sort-by (fn [[score label _var]]
+                      [score label]))
+           (take limit)
+           (mapv (fn [[_score _label var]]
+                   var))))))
+
+(deftest test-matching-vars
+  (let [vars [["example.a" "alphabet"]
+              ["example.b" "beta"]
+              ["example.b" "alphabet-soup"]]]
+    (testing "a blank query matches nothing"
+      (is (= [] (matching-vars vars "")))
+      (is (= [] (matching-vars vars "   "))))
+    (testing "the whole fully qualified name is searched"
+      (is (= [["example.b" "alphabet-soup"]
+              ["example.b" "beta"]]
+             (matching-vars vars "example.b")))
+      (is (= [["example.b" "alphabet-soup"]]
+             (matching-vars vars "b/alphabet"))))
+    (testing "the name in the labels is searched"
+      (is (= [["example.b" "beta"]]
+             (matching-vars vars "beta"))))
+    (testing "a var whose name starts with the query comes first"
+      (is (= [["example.a" "alphabet"]
+              ["example.b" "alphabet-soup"]]
+             (matching-vars vars "alphabet"))))
+    (testing "the result is limited"
+      (is (= [["example.a" "alphabet"]]
+             (matching-vars vars "example" {:limit 1}))))))
+
+(def ^:private empty-var-search
+  {:text ""
+   :selected-index 0})
+
+(defn- var-search
+  "Returns the state of the var search box."
+  [state]
+  (merge empty-var-search (:var-search state)))
+
+(deftest test-var-search
+  (is (= empty-var-search (var-search {})))
+  (is (= {:text "abc" :selected-index 1}
+         (var-search {:var-search {:text "abc" :selected-index 1}}))))
+
+(def ^:private search-dropdown-width 400)
+
+(defn- search-suggestions
+  "Returns at most maximum-suggestion-count vars that are suggested for the
+  search text."
+  [state]
+  (matching-vars (:vars state) (:text (var-search state))))
+
+(deftest test-search-suggestions-are-limited-to-four
+  (let [vars (mapv (fn [index]
+                     ["example.a" (str "var-" index)])
+                   (range 6))]
+    (is (= 4 (count (search-suggestions {:vars vars
+                                         :var-search {:text "var"
+                                                      :selected-index 0}}))))))
+
+(defn- set-var-search!
+  [state-atom var-search]
+  (swap! state-atom
+         (fn [state]
+           (-> state
+               (assoc :var-search var-search)
+               (update :version inc)))))
+
+(defn- set-var-search-text!
+  "Sets the search text and selects the best suggestion."
+  [state-atom text]
+  (set-var-search! state-atom {:text text
+                               :selected-index 0}))
+
+(deftest test-set-var-search-text
+  (let [state-atom (dependable-atom/atom {:var-search {:text "old"
+                                                       :selected-index 2}
+                                          :version 0})]
+    (set-var-search-text! state-atom "new")
+    (is (= {:text "new" :selected-index 0} (var-search @state-atom)))
+    (is (= 1 (:version @state-atom)))))
+
+(defn- clear-var-search!
+  [state-atom]
+  (set-var-search! state-atom empty-var-search))
+
+(deftest test-clear-var-search
+  (let [state-atom (dependable-atom/atom {:var-search {:text "old"
+                                                       :selected-index 2}
+                                          :version 0})]
+    (clear-var-search! state-atom)
+    (is (= empty-var-search (var-search @state-atom)))))
+
+(defn- move-var-search-selection!
+  "Moves the selected suggestion by the given amount within the suggestions."
+  [state-atom amount]
+  (let [state @state-atom
+        suggestion-count (count (search-suggestions state))
+        selected-index (max 0
+                            (min (dec suggestion-count)
+                                 (+ (:selected-index (var-search state))
+                                    amount)))]
+    (set-var-search! state-atom {:text (:text (var-search state))
+                                 :selected-index selected-index})))
+
+(deftest test-move-var-search-selection
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "one"]
+                                                 ["example.b" "two"]]
+                                          :var-search {:text "e"
+                                                       :selected-index 0}
+                                          :version 0})]
+    (move-var-search-selection! state-atom 1)
+    (is (= 1 (:selected-index (var-search @state-atom))))
+    (testing "the selection does not move past the last suggestion"
+      (move-var-search-selection! state-atom 1)
+      (is (= 1 (:selected-index (var-search @state-atom)))))
+    (move-var-search-selection! state-atom -1)
+    (is (= 0 (:selected-index (var-search @state-atom))))))
+
+(defn- add-var-search-var!
+  "Adds the var to the cart and clears the search."
+  [state-atom var]
+  (add-cart-vars! state-atom [var] var)
+  (clear-var-search! state-atom))
+
+(deftest test-add-var-search-var
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "one"]]
+                                          :var-search {:text "one"
+                                                       :selected-index 0}
+                                          :cart []
+                                          :selected-index nil
+                                          :version 0})]
+    (add-var-search-var! state-atom ["example.a" "one"])
+    (is (= [["example.a" "one"]] (:cart @state-atom)))
+    (is (= ["example.a" "one"] (:selected-var @state-atom)))
+    (is (= empty-var-search (var-search @state-atom)))))
+
+(defn- add-var-search-suggestion!
+  "Adds the selected suggestion to the cart and clears the search. Returns the
+  added var or nil when there is no suggestion."
+  [state-atom & [{:keys [index]}]]
+  (let [state @state-atom
+        suggestions (search-suggestions state)
+        var (nth suggestions
+                 (or index (:selected-index (var-search state)))
+                 nil)]
+    (when var
+      (add-var-search-var! state-atom var)
+      var)))
+
+(deftest test-add-var-search-suggestion
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "alpha"]
+                                                 ["example.a" "alphabet"]]
+                                          :var-search {:text "example.a"
+                                                       :selected-index 1}
+                                          :cart []
+                                          :version 0})]
+    (is (= ["example.a" "alphabet"]
+           (add-var-search-suggestion! state-atom)))
+    (is (= [["example.a" "alphabet"]] (:cart @state-atom)))
+    (is (= "" (:text (var-search @state-atom)))))
+  (testing "there is nothing to add without suggestions"
+    (let [state-atom (dependable-atom/atom {:vars [["example.a" "alpha"]]
+                                            :var-search {:text "beta"
+                                                         :selected-index 0}
+                                            :cart []
+                                            :version 0})]
+      (is (nil? (add-var-search-suggestion! state-atom)))
+      (is (= [] (:cart @state-atom))))))
+
+(defn- search-box-keyboard-event-handler
+  "Handles the keys that move the selection in the suggestions and that add the
+  selected suggestion to the cart. The handler is on the ancestor of the
+  focused text field, so it sees the events during the descent before the text
+  field. Other keys are left to the text field."
+  [state-atom _node event]
+  (if (and (= :key-pressed (:type event))
+           (= :descent (:phase event)))
+    (let [state @state-atom
+          suggestion-count (count (search-suggestions state))]
+      (cond
+        (and (= :escape (:key event))
+             (not (string/blank? (:text (var-search state)))))
+        (do
+          (clear-var-search! state-atom)
+          :stop-propagation)
+
+        (and (= :down (:key event))
+             (pos? suggestion-count))
+        (do
+          (move-var-search-selection! state-atom 1)
+          :stop-propagation)
+
+        (and (= :up (:key event))
+             (pos? suggestion-count))
+        (do
+          (move-var-search-selection! state-atom -1)
+          :stop-propagation)
+
+        (and (= :enter (:key event))
+             (pos? suggestion-count))
+        (do
+          (add-var-search-suggestion! state-atom)
+          :stop-propagation)
+
+        :else
+        event))
+    event))
+
+(deftest test-search-box-enter-adds-the-selected-suggestion-to-the-cart
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "alpha"]
+                                                 ["example.b" "beta"]]
+                                          :var-search {:text "alpha"
+                                                       :selected-index 0}
+                                          :cart []
+                                          :version 0})
+        key-event (fn [key]
+                    {:type :key-pressed
+                     :key key
+                     :phase :descent})]
+    (testing "enter adds the selected suggestion to the cart"
+      (is (= :stop-propagation
+             (search-box-keyboard-event-handler state-atom nil
+                                                (key-event :enter))))
+      (is (= [["example.a" "alpha"]] (:cart @state-atom)))
+      (is (= "" (:text (var-search @state-atom)))))
+
+    (testing "down and up move the selection"
+      (set-var-search-text! state-atom "a")
+      (is (= :stop-propagation
+             (search-box-keyboard-event-handler state-atom nil
+                                                (key-event :down))))
+      (is (= 1 (:selected-index (var-search @state-atom))))
+      (is (= :stop-propagation
+             (search-box-keyboard-event-handler state-atom nil
+                                                (key-event :up))))
+      (is (= 0 (:selected-index (var-search @state-atom)))))
+
+    (testing "escape clears the search"
+      (is (= :stop-propagation
+             (search-box-keyboard-event-handler state-atom nil
+                                                (key-event :escape))))
+      (is (= "" (:text (var-search @state-atom)))))
+
+    (testing "other keys are left to the text field"
+      (is (= {:type :key-pressed
+              :key :a
+              :character "a"
+              :phase :descent}
+             (search-box-keyboard-event-handler state-atom nil
+                                                {:type :key-pressed
+                                                 :key :a
+                                                 :character "a"
+                                                 :phase :descent}))))))
+
+(def ^:private search-box-color [0.3 0.3 0.35])
+(def ^:private search-box-width 200)
+(def ^:private search-hint-color [0.65 0.65 0.7])
+
+(defn- fill-width
+  "Returns a layout that gives the child the given width and places the child
+  over the whole width. The text area of the search box shrinks to the width of
+  its text, so filling the width makes the whole box handle the mouse clicks."
+  [width child]
+  {:children [child]
+   :get-size (fn [node _available-width _available-height]
+               {:width width
+                :height (:height (first (:children node)))})
+   :available-area-for-children (fn [_node _available-width available-height]
+                                  [{:available-width width
+                                    :available-height available-height}])
+   :make-layout (fn [node]
+                  (update node :children
+                          (fn [[child]]
+                            [(placing/place-child child
+                                                  0
+                                                  0
+                                                  width
+                                                  (:height child))])))})
+
+(defn- search-text-field
+  [state-atom font]
+  [text-area/text-area-3
+   {:style {:color chip/text-color
+            :font font}
+    :text (:text (var-search @state-atom))
+    :on-text-change (fn [text]
+                      (set-var-search-text! state-atom text))}])
+
+(defn- search-box
+  "Returns the search box that is shown to the right of the tab headers. The
+  box searches the vars by their fully qualified names."
+  [state-atom font]
+  (assoc (layouts/box 5
+                      (visuals/rectangle-2 :fill-color search-box-color
+                                           :corner-arc-radius chip/corner-arc-radius)
+                      (layouts/superimpose
+                       (fill-width search-box-width
+                                   (search-text-field state-atom font))
+                       (when (string/blank? (:text (var-search @state-atom)))
+                         (assoc (chip/text "search vars" search-hint-color font)
+                                :local-id :var-search-hint))))
+         :local-id :var-search
+         :keyboard-event-handler [search-box-keyboard-event-handler state-atom]))
+
+(deftest test-search-box-has-a-text-field-and-a-keyboard-handler
+  (with-bindings (application/create-event-handling-state)
+    (let [state-atom (dependable-atom/atom {:vars [["example.a" "alpha"]]
+                                            :version 0})
+          box (search-box state-atom (visuals/default-font))
+          text-field-calls (filter #(and (vector? %)
+                                         (identical? text-area/text-area-3
+                                                     (first %)))
+                                   (tree-seq coll? seq box))]
+      (is (= :var-search (:local-id box)))
+      (is (= 1 (count text-field-calls)))
+      (is (some? (:keyboard-event-handler box))))))
+
+(deftest test-search-box-text-field-handles-clicks-over-the-whole-box
+  (with-bindings (application/create-event-handling-state)
+    (let [state-atom (dependable-atom/atom {:vars [["example.a" "alpha"]]
+                                            :version 0})
+          box (search-box state-atom (small-spring-graph-font))
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls box)
+                    1000 700)
+          focusable-nodes (filter :can-gain-focus?
+                                  (scene-graph/flatten laid-out))]
+      (is (= 1 (count focusable-nodes)))
+      (testing "the focusable text field covers the whole width of the box"
+        (is (<= search-box-width (:width (first focusable-nodes))))))))
+
+(defn- search-suggestion-mouse-event-handler
+  [state-atom var _node event]
+  (if (= :mouse-clicked (:type event))
+    (do
+      (add-var-search-var! state-atom var)
+      :stop)
+    event))
+
+(defn- search-suggestion
+  "Returns the suggestion as the same label that is used in the graph and in
+  the cart. Clicking the suggestion adds the var to the cart."
+  [state-atom var index]
+  (let [state @state-atom
+        selected? (= index (:selected-index (var-search state)))
+        tags (:tags state)]
+    {:local-id [:search-suggestion var]
+     :mouse-event-handler (fn [_node event]
+                            (search-suggestion-mouse-event-handler state-atom
+                                                                   var
+                                                                   nil
+                                                                   event))
+     :node (create-label-node state-atom
+                              var
+                              (if selected?
+                                selected-label-color
+                                (get (:namespace-colors state)
+                                     (var-namespace var)
+                                     [1.0 1.0 1.0]))
+                              tags
+                              (tag/tag-colors tags)
+                              (get (:tag-associations state) var #{})
+                              search-suggestion-mouse-event-handler)}))
+
+(deftest test-search-suggestion-adds-the-var-to-the-cart
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "alpha"]]
+                                          :var-search {:text "alpha"
+                                                       :selected-index 0}
+                                          :cart []
+                                          :namespace-colors {}
+                                          :tags []
+                                          :tag-associations {}
+                                          :version 0})
+        suggestion (search-suggestion state-atom ["example.a" "alpha"] 0)]
+    (is (= [:search-suggestion ["example.a" "alpha"]]
+           (:local-id suggestion)))
+    (is (= async-renderer/async-renderer (first (:node suggestion))))
+    (is (= :stop ((:mouse-event-handler suggestion)
+                  suggestion
+                  {:type :mouse-clicked})))
+    (is (= [["example.a" "alpha"]] (:cart @state-atom)))
+    (is (= "" (:text (var-search @state-atom))))))
+
+(defn- search-dropdown
+  "Returns the dropdown that lists the vars matching the search text, or nil
+  when there is nothing to suggest."
+  [state-atom]
+  (let [state @state-atom
+        suggestions (search-suggestions state)]
+    (when (seq suggestions)
+      (assoc (layouts/box 5
+                          (visuals/rectangle-2 :fill-color panel-background-color
+                                               :corner-arc-radius 20)
+                          (layouts/with-maximum-size
+                            search-dropdown-width
+                            nil
+                            (layouts/vertically-2
+                             {}
+                             (map-indexed (fn [index var]
+                                            [search-suggestion state-atom var index])
+                                          suggestions))))
+             :local-id :search-dropdown
+             :z 2))))
+
+(deftest test-search-dropdown-lists-the-matching-vars
+  (let [state-atom (dependable-atom/atom {:vars [["example.a" "alpha"]
+                                                 ["example.b" "beta"]]
+                                          :var-search {:text "example.a"
+                                                       :selected-index 0}
+                                          :namespace-colors {}
+                                          :tags []
+                                          :tag-associations {}
+                                          :canvas-height 700
+                                          :version 0})
+        dropdown (search-dropdown state-atom)
+        suggestion-vars (->> (tree-seq coll? seq dropdown)
+                             (filter #(and (vector? %)
+                                           (identical? search-suggestion (first %))))
+                             (mapv #(nth % 2)))]
+    (is (= [["example.a" "alpha"]] suggestion-vars)))
+  (testing "there is no dropdown without a query"
+    (is (nil? (search-dropdown (dependable-atom/atom
+                                {:vars [["example.a" "alpha"]]
+                                 :canvas-height 700}))))))
+
+(defn- node-position
+  "Returns the position and the size of the node with the given local id
+  relative to the root of the given laid out scene graph, or nil when there is
+  no such node."
+  [local-id node]
+  (letfn [(search [node x y]
+            (let [x (+ x (or (:x node) 0))
+                  y (+ y (or (:y node) 0))]
+              (if (= local-id (:local-id node))
+                {:x x
+                 :y y
+                 :width (:width node)
+                 :height (:height node)}
+                (some (fn [child]
+                        (search child x y))
+                      (:children node)))))]
+    (search node 0 0)))
+
+(deftest test-node-position
+  (let [scene {:x 10
+               :y 20
+               :width 100
+               :height 100
+               :children [{:x 5 :y 5 :width 10 :height 10}
+                          {:local-id :target
+                           :x 15
+                           :y 25
+                           :width 30
+                           :height 40}]}]
+    (is (= {:x 25 :y 45 :width 30 :height 40}
+           (node-position :target scene)))
+    (is (nil? (node-position :missing scene)))))
+
+(defn- panel-with-search-suggestions
+  "Returns the tab panel together with the search suggestions. The dropdown is
+  drawn above the panel so that its right edge aligns with the right edge of the
+  search box and its bottom edge aligns with the top edge of the search box. The
+  panel is always the first child so that its compilation path stays the same
+  when the dropdown appears and disappears."
+  [state-atom]
+  (let [panel [tabbed-panel state-atom]
+        dropdown (search-dropdown state-atom)]
+    {:type ::panel-with-search-suggestions
+     :children (cond-> [panel]
+                 dropdown
+                 (conj dropdown))
+     :get-size (fn [_node available-width available-height]
+                 {:width available-width
+                  :height available-height})
+     :available-area-for-children
+     (fn [node available-width available-height]
+       (repeat (count (:children node))
+               {:available-width available-width
+                :available-height available-height}))
+     :make-layout
+     (fn [node]
+       (let [[panel dropdown] (:children node)
+             laid-out-panel (layout/make-layout panel)
+             panel-y (or (:y panel) 0)
+             placed-panel (placing/place-child laid-out-panel
+                                               0
+                                               panel-y
+                                               (:width panel)
+                                               (:height panel))]
+         (assoc node
+                :children
+                (if dropdown
+                  (let [search-box (node-position :var-search laid-out-panel)]
+                    [placed-panel
+                     (placing/place-child
+                      dropdown
+                      (+ (:x search-box)
+                         (:width search-box)
+                         (- (:width dropdown)))
+                      (- (:y search-box)
+                         (:height dropdown))
+                      (:width dropdown)
+                      (:height dropdown))])
+                  [placed-panel]))))}))
+
+(deftest test-search-suggestions-align-with-the-search-box
+  (with-bindings (application/create-event-handling-state)
+    (let [state-atom (dependable-atom/atom
+                      {:canvas-height 700
+                       :canvas-width 1000
+                       :tags []
+                       :tag-associations {}
+                       :vars [["example.a" "alpha"]
+                              ["example.b" "beta"]
+                              ["example.c" "gamma"]
+                              ["example.d" "delta"]
+                              ["example.e" "epsilon"]]
+                       :namespace-colors {}
+                       :active-tab :group-layout
+                       :selected-var nil
+                       :filter-panel-hidden? false
+                       :var-search {:text "e" :selected-index 0}
+                       :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                       :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                       :version 0})
+          scene (panel-with-search-suggestions state-atom)
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls scene)
+                    1000 700)
+          nodes (scene-graph/flatten laid-out)
+          search-box (first (filter #(= :var-search (:local-id %)) nodes))
+          dropdown (first (filter #(= :search-dropdown (:local-id %)) nodes))
+          suggestions (filter (fn [node]
+                                (and (vector? (:local-id node))
+                                     (= :search-suggestion (first (:local-id node)))))
+                              nodes)]
+      (is (= 4 (count suggestions)))
+      (testing "the right edge of the dropdown is the right edge of the search box"
+        (is (= (+ (:x search-box) (:width search-box))
+               (+ (:x dropdown) (:width dropdown)))))
+      (testing "the bottom edge of the dropdown is the top edge of the search box"
+        (is (= (:y search-box)
+               (+ (:y dropdown) (:height dropdown))))))))
+
 (defn- tab-content
   [state-atom font]
   (case (active-tab @state-atom)
@@ -3289,12 +3863,12 @@
                         (layouts/vertically-2 {}
                                               (layouts/superimpose
                                                ;; The tab buttons wrap before the
-                                               ;; clear and close buttons so that
-                                               ;; they do not overlap.
+                                               ;; search, clear and close buttons
+                                               ;; so that they do not overlap.
                                                (layouts/with-maximum-size
                                                  (max 100
                                                       (- (:canvas-width state)
-                                                         300))
+                                                         500))
                                                  nil
                                                  (layouts/flow
                                                   (map (fn [tab]
@@ -3304,7 +3878,8 @@
                                                 (apply layouts/horizontally-2
                                                        {}
                                                        (remove nil?
-                                                               [(clear-tab-button state-atom font)
+                                                               [(search-box state-atom font)
+                                                                (clear-tab-button state-atom font)
                                                                 (filter-panel-toggle-button state-atom font)]))))
                                               (tab-content state-atom font)))))))))
 
@@ -3678,6 +4253,38 @@
         (is (> (x-of [:clear-tab :group-layout]) 700))
         (is (> (x-of :close-filter-panel)
                (x-of [:clear-tab :group-layout])))))))
+(deftest test-tabbed-panel-places-the-search-box-right-of-the-tabs
+  (with-bindings (application/create-event-handling-state)
+    (let [panel (tabbed-panel
+                 (dependable-atom/atom
+                  {:canvas-height 700
+                   :canvas-width 1000
+                   :tags []
+                   :tag-associations {}
+                   :vars [["example.a" "x"]]
+                   :namespace-colors {}
+                   :active-tab :group-layout
+                   :filter-panel-hidden? false
+                   :version 0}))
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls panel)
+                    1000 700)
+          nodes-by-local-id (into {}
+                                  (keep (fn [node]
+                                          (when (:local-id node)
+                                            [(:local-id node) node])))
+                                  (scene-graph/flatten laid-out))
+          right-edge (fn [local-id]
+                       (let [node (get nodes-by-local-id local-id)]
+                         (+ (:x node) (:width node))))]
+      (testing "the search box is to the right of the tabs"
+        (is (> (:x (get nodes-by-local-id :var-search))
+               (right-edge [:tab :cart]))))
+      (testing "the clear and close buttons are to the right of the search box"
+        (is (<= (right-edge :var-search)
+                (:x (get nodes-by-local-id [:clear-tab :group-layout]))))
+        (is (<= (right-edge [:clear-tab :group-layout])
+                (:x (get nodes-by-local-id :close-filter-panel))))))))
 
 (defn- spring-scene
   [state-atom]
@@ -3696,7 +4303,7 @@
     (layouts/superimpose graph-scene
                          (when (or (seq (:tags state))
                                    (seq (:vars state)))
-                           [tabbed-panel state-atom]))))
+                           [panel-with-search-suggestions state-atom]))))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
   (let [state-atom (dependable-atom/atom
@@ -3726,7 +4333,7 @@
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= tabbed-panel (first (second (:children scene)))))))
+        (is (= panel-with-search-suggestions (first (second (:children scene)))))))
     (testing "the tabs are shown when there are vars"
       (swap! state-atom assoc
              :tags []
@@ -3735,19 +4342,19 @@
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= tabbed-panel (first (second (:children scene)))))))
+        (is (= panel-with-search-suggestions (first (second (:children scene)))))))
     (testing "with a selected var the graph is still the first child"
       (swap! state-atom assoc :selected-var ["example" "a"])
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= tabbed-panel (first (second (:children scene)))))))
+        (is (= panel-with-search-suggestions (first (second (:children scene)))))))
     (testing "the cart does not add a panel of its own"
       (swap! state-atom assoc :cart [["example.a" "x"]])
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= tabbed-panel (first (second (:children scene)))))))))
+        (is (= panel-with-search-suggestions (first (second (:children scene)))))))))
 
 (deftest test-var-tabs-do-not-get-an-unbounded-height
   (with-bindings (application/create-event-handling-state)
@@ -3815,6 +4422,8 @@
                             :selected-index nil
                             :selected-var nil
                             :cart []
+                            :var-search {:text ""
+                                         :selected-index 0}
                             :show-only-cart? false
                             :drag-start nil
                             :drag-current nil
