@@ -2780,6 +2780,7 @@
                   label-mouse-event-handler))
   ([state-atom var color var-tags tag-colors event-handler]
    (let [state @state-atom
+         tag-var-counts (tag/tag-var-counts (:tag-associations state))
          mouse-event-handler (fn [node event]
                                (event-handler state-atom var node event))
          label-text (fn [string font]
@@ -2793,14 +2794,16 @@
                                     (when-let [namespace-line (var-namespace-line state var)]
                                       (label-text namespace-line
                                                   (small-spring-graph-font)))
-                                    (when (seq var-tags)
+                                    (when (and (visualization-flag state :show-var-tags?)
+                                               (seq var-tags))
                                       (apply layouts/flow
                                              (map (fn [tag-definition]
                                                     [tag/create-graph-chip
                                                      state-atom
                                                      tag-definition
                                                      (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
-                                                     (small-spring-graph-font)])
+                                                     (small-spring-graph-font)
+                                                     tag-var-counts])
                                                   var-tags)))))
             :local-id var))))
 
@@ -2819,6 +2822,29 @@
     (is (every? #(= 1 (count (:rows %))) text-nodes))
     (is (= ["example.namespace" (apply str (repeat 300 "x"))]
            (:local-id label-node)))))
+
+(defn- tag-graph-chip-count
+  [label-node]
+  (count (filter (fn [node]
+                   (and (vector? node)
+                        (identical? tag/create-graph-chip (first node))))
+                 (tree-seq coll? seq label-node))))
+
+(deftest test-var-tags-can-be-hidden-from-the-var-label
+  (let [var ["example.a" "x"]
+        tag-definition {:id 1 :label "layout"}
+        label-node-for (fn [show-var-tags?]
+                         (label-content
+                          (dependable-atom/atom
+                           {:show-var-tags? show-var-tags?
+                            :tag-associations {var #{1}}
+                            :version 0})
+                          var
+                          [1.0 1.0 1.0]
+                          [tag-definition]
+                          {1 [0.5 0.5 0.5]}))]
+    (is (= 1 (tag-graph-chip-count (label-node-for true))))
+    (is (= 0 (tag-graph-chip-count (label-node-for false))))))
 
 (defn- create-label-node
   ([state-atom var color]
@@ -4294,6 +4320,7 @@
 
 (def ^:private minimum-group-spacing 0.2)
 (def ^:private maximum-group-spacing 4.0)
+(def ^:private group-spacing-slider-width 300)
 (def ^:private group-spacing-slider-height 28)
 (def ^:private group-spacing-slider-padding 10.0)
 (def ^:private group-spacing-slider-knob-radius 9.0)
@@ -4364,8 +4391,8 @@
      :height group-spacing-slider-height
      :version (:version state)
      :spacing spacing
-     :get-size (fn [_node available-width _available-height]
-                 {:width available-width
+     :get-size (fn [_node _available-width _available-height]
+                 {:width group-spacing-slider-width
                   :height group-spacing-slider-height})
      :image-function-parameter-keys [:width :height :version :scale]
      :draw-function
@@ -4467,11 +4494,16 @@
       [visualization-toggle-chip state-atom :show-var-namespaces?
        "var namespaces" font]
       [visualization-toggle-chip state-atom :show-var-counts?
-       "var counts" font])
-     (text (str "group spacing " (format "%.2f" (double spacing)))
-           [1.0 1.0 1.0]
-           font)
-     (group-spacing-slider state-atom))))
+       "var counts" font]
+      [visualization-toggle-chip state-atom :show-var-tags?
+       "var tags" font])
+     (layouts/horizontally-2
+      {:centered true
+       :margin 10}
+      (text (str "group spacing " (format "%.2f" (double spacing)))
+            [1.0 1.0 1.0]
+            font)
+      (group-spacing-slider state-atom)))))
 
 (defn- tab-content
   [state-atom font]
@@ -4897,8 +4929,8 @@
       (testing "the full var name and namespace are shown"
         (is (some #(= (second var) (:string %)) text-nodes))
         (is (some #(= (first var) (:string %)) text-nodes)))
-      (testing "the tag is shown"
-        (is (some #(= "a tag with a long label" (:string %)) text-nodes))))))
+      (testing "the tag and its direct var count are shown"
+        (is (some #(= "a tag with a long label 1" (:string %)) text-nodes))))))
 
 (deftest test-visualization-tab-lays-out-the-slider
   (with-bindings (application/create-event-handling-state)
@@ -4922,8 +4954,10 @@
           label (first (filter #(= "group spacing 1.00" (:string %))
                                (tree-seq map? :children laid-out)))]
       (is (some? slider))
-      (is (pos? (:width slider)))
-      (is (some? label)))))
+      (is (= group-spacing-slider-width (:width slider)))
+      (is (some? label))
+      (testing "the slider is to the right of its label"
+        (is (> (:x slider) (:x label)))))))
 
 (deftest test-tabbed-panel-places-the-tabs-left-and-the-buttons-right
   (with-bindings (application/create-event-handling-state)
@@ -5165,6 +5199,7 @@
                               :show-var-labels? true
                               :show-var-namespaces? true
                               :show-var-counts? true
+                              :show-var-tags? true
                               :group-spacing 1.0
                               :applied-group-spacing 1.0
                               :var-metadata (var-metadata/metadata-by-var var-definitions)

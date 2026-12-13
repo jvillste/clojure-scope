@@ -128,6 +128,34 @@
     (is (= #{2} (tag-var-indices vars associations 2)))
     (is (= #{} (tag-var-indices vars associations 3)))))
 
+(defn tag-var-counts
+  "Returns the number of vars that are directly associated with every tag.
+  The tag hierarchy is not considered."
+  [tag-associations]
+  (reduce (fn [counts [_var tag-ids]]
+            (reduce (fn [counts tag-id]
+                      (update counts tag-id (fnil inc 0)))
+                    counts
+                    tag-ids))
+          {}
+          tag-associations))
+
+(deftest test-tag-var-counts
+  (is (= {1 2 2 1}
+         (tag-var-counts {["example.a" "x"] #{1}
+                          ["example.b" "y"] #{1 2}})))
+  (is (= {} (tag-var-counts {}))))
+
+(defn tag-label
+  "Returns the label of a tag with the number of its directly associated vars
+  after the label."
+  [tag tag-var-counts]
+  (str (:label tag) " " (get tag-var-counts (:id tag) 0)))
+
+(deftest test-tag-label
+  (is (= "layout 3" (tag-label {:id 1 :label "layout"} {1 3})))
+  (is (= "layout 0" (tag-label {:id 1 :label "layout"} {}))))
+
 (defn- child-tags-by-id
   "Returns a map from a tag id to the tags that have it as a parent."
   [tags]
@@ -879,56 +907,63 @@
 
 (defn create-graph-chip
   "Creates the chip that shows a tag under a var label in the graph."
-  [state-atom tag color font]
-  (chip/node [:tag (:id tag)]
-             color
-             true
-             (chip/text (:label tag) chip/text-color font)
-             (fn [node event]
-               (graph-chip-mouse-event-handler state-atom tag node event))))
+  ([state-atom tag color font]
+   (create-graph-chip state-atom tag color font
+                      (tag-var-counts (:tag-associations @state-atom))))
+  ([state-atom tag color font tag-var-counts]
+   (chip/node [:tag (:id tag)]
+              color
+              true
+              (chip/text (tag-label tag tag-var-counts) chip/text-color font)
+              (fn [node event]
+                (graph-chip-mouse-event-handler state-atom tag node event)))))
 
 (defn- create-filter-chip
-  [state-atom tab tag color selected? disabled? font]
+  [state-atom tab tag color selected? disabled? font tag-var-counts]
   (chip/node [:tag (:id tag)]
              color
              selected?
              disabled?
-             (chip/text (:label tag) chip/text-color font)
+             (chip/text (tag-label tag tag-var-counts) chip/text-color font)
              (fn [node event]
                (filter-chip-mouse-event-handler state-atom tab tag node event))))
 
 (defn- create-list-chip
-  [state-atom tag color selected? font]
+  [state-atom tag color selected? font tag-var-counts]
   (let [editing? (= (:id tag) (:editing-tag-id @state-atom))]
     (chip/node [:tag (:id tag)]
                color
                selected?
-               [text-editor/text-editor
-                (:label tag)
-                (fn [label]
-                  (commit-label! state-atom (:id tag) label))
-                {:font font
-                 :local-id (editor-local-id (:id tag))
-                 :editing? editing?
-                 :on-cancel (fn []
-                              (cancel-label-editing! state-atom))}]
+               (if editing?
+                 [text-editor/text-editor
+                  (:label tag)
+                  (fn [label]
+                    (commit-label! state-atom (:id tag) label))
+                  {:font font
+                   :local-id (editor-local-id (:id tag))
+                   :editing? true
+                   :on-cancel (fn []
+                                (cancel-label-editing! state-atom))}]
+                 (chip/text (tag-label tag tag-var-counts)
+                            chip/text-color
+                            font))
                (tag-list-chip-mouse-event-handler state-atom tag))))
 
-(deftest test-list-chip-contains-the-tag-editor
+(deftest test-list-chip-shows-the-tag-label-with-the-var-count
   (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "label"}]
+                                          :tag-associations {["example.a" "x"] #{0}
+                                                             ["example.b" "y"] #{0}}
                                           :editing-tag-id nil
                                           :version 0})
         chip (create-list-chip state-atom
                                {:id 0 :label "label"}
                                fallback-color
                                false
-                               (visuals/default-font))
-        editor (-> chip :children first :children second)]
+                               (visuals/default-font)
+                               {0 2})
+        label-node (-> chip :children first :children second)]
     (is (= [:tag 0] (:local-id chip)))
-    (is (= text-editor/text-editor (first editor)))
-    (is (= "label" (second editor)))
-    (is (= [:tag-editor 0] (:local-id (nth editor 3))))
-    (is (false? (:editing? (nth editor 3))))))
+    (is (= "label 2" (:string label-node)))))
 
 (deftest test-list-chip-is-in-editing-mode-when-the-tag-is-being-edited
   (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "label"}]
@@ -938,8 +973,11 @@
                                {:id 0 :label "label"}
                                fallback-color
                                false
-                               (visuals/default-font))
+                               (visuals/default-font)
+                               {})
         editor (-> chip :children first :children second)]
+    (is (= text-editor/text-editor (first editor)))
+    (is (= "label" (second editor)))
     (is (true? (:editing? (nth editor 3))))))
 
 (defn- create-add-tag-button
@@ -1000,6 +1038,7 @@
   [state-atom font]
   (let [{:keys [tags tag-associations selected-var]} @state-atom
         colors (tag-colors tags)
+        var-counts (tag-var-counts tag-associations)
         associated-tag-ids (get tag-associations selected-var #{})]
     (layouts/with-margins 0 0 8 0
       (apply layouts/flow
@@ -1010,7 +1049,8 @@
                  [create-list-chip state-atom tag
                   (get colors (:id tag) fallback-color)
                   (contains? associated-tag-ids (:id tag))
-                  font]))
+                  font
+                  var-counts]))
               [[create-add-tag-button state-atom font]])))))
 
 (defn tag-filter-list
@@ -1021,8 +1061,9 @@
   its transitive child tags. On the filter tab a shift click disables the tag
   and the other clicks select or deselect it."
   [state-atom tab font]
-  (let [{:keys [tags]} @state-atom
+  (let [{:keys [tags tag-associations]} @state-atom
         colors (tag-colors tags)
+        var-counts (tag-var-counts tag-associations)
         selected-ids (chip-selection/tag-ids @state-atom tab)
         disabled-ids (chip-selection/disabled-tag-ids @state-atom tab)]
     (layouts/with-margins 0 0 8 0
@@ -1034,7 +1075,8 @@
                  (get colors (:id tag) fallback-color)
                  (contains? selected-ids (:id tag))
                  (contains? disabled-ids (:id tag))
-                 font]))))))
+                 font
+                 var-counts]))))))
 
 (deftest test-tag-filter-list-contains-a-chip-for-each-tag
   (let [state-atom (dependable-atom/atom {:tags [{:id 0 :label "first"}
