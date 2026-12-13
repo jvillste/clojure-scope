@@ -20,16 +20,18 @@
 
 (defn var-definition
   [{:keys [ns name filename row col end-row end-col defined-by] :as definition}]
-  {:namespace (str ns)
-   :name (str name)
-   :defined-by (str defined-by)
-   ;; :filename filename
-   :start-line row
-   ;; :col col
-   :end-line end-row
-   ;; :end-col end-col
-   ;;:definition definition
-   })
+  (cond-> {:namespace (str ns)
+           :name (str name)
+           :defined-by (str defined-by)
+           ;; :filename filename
+           :start-line row
+           ;; :col col
+           :end-line end-row
+           ;; :end-col end-col
+           ;;:definition definition
+           }
+    (:private definition)
+    (assoc :private true)))
 
 (defn var-definition-to-var [var-definition]
   [(:namespace var-definition)

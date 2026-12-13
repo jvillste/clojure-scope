@@ -11,6 +11,8 @@
    [clojure-scope.state :as state]
    [clojure-scope.tag :as tag]
    [clojure-scope.ui :as ui]
+   [clojure-scope.var-filter :as var-filter]
+   [clojure-scope.var-metadata :as var-metadata]
    [clojure.set :as set]
    [clojure.string :as string]
    [clojure.test :refer [deftest is testing]]
@@ -982,26 +984,31 @@
   [state]
   (let [selected-namespaces (chip-selection/namespaces state :group-layout)
         selected-tag-ids (chip-selection/tag-ids state :group-layout)
-        tag-indices (when (seq selected-tag-ids)
-                      (tag/tag-var-indices-for-tag-ids (:vars state)
-                                                       (:tag-associations state)
-                                                       (:tags state)
-                                                       selected-tag-ids))
-        namespace-indices (when (seq selected-namespaces)
-                            (namespace-filter/var-indices-for-namespaces
-                             (:vars state)
-                             selected-namespaces))]
-    (cond
-      (and tag-indices namespace-indices)
-      (vec (sort (set/union tag-indices namespace-indices)))
-
-      tag-indices
-      (vec (sort tag-indices))
-
-      namespace-indices
-      (vec (sort namespace-indices))
-
-      :else
+        selected-defining-forms (chip-selection/defining-forms state :group-layout)
+        selected-visibilities (chip-selection/visibilities state :group-layout)
+        selected-index-sets (remove nil?
+                                    [(when (seq selected-tag-ids)
+                                       (tag/tag-var-indices-for-tag-ids
+                                        (:vars state)
+                                        (:tag-associations state)
+                                        (:tags state)
+                                        selected-tag-ids))
+                                     (when (seq selected-namespaces)
+                                       (namespace-filter/var-indices-for-namespaces
+                                        (:vars state)
+                                        selected-namespaces))
+                                     (when (seq selected-defining-forms)
+                                       (var-filter/var-indices-for-defining-forms
+                                        (:vars state)
+                                        (:var-metadata state)
+                                        selected-defining-forms))
+                                     (when (seq selected-visibilities)
+                                       (var-filter/var-indices-for-visibilities
+                                        (:vars state)
+                                        (:var-metadata state)
+                                        selected-visibilities))])]
+    (if (seq selected-index-sets)
+      (vec (sort (apply set/union selected-index-sets)))
       (vec (range (count (:vars state)))))))
 
 (deftest test-group-layout-node-indices
@@ -1028,7 +1035,30 @@
              (group-layout-node-indices
               (-> base
                   (chip-selection/with-selected-tag-ids :group-layout #{2})
-                  (chip-selection/with-selected-namespaces :group-layout #{"example.a"}))))))))
+                  (chip-selection/with-selected-namespaces :group-layout #{"example.a"}))))))
+    (testing "the nodes with the selected defining forms and visibilities are laid out"
+      (let [base (assoc base
+                        :var-metadata {["example.a" "x"] {:defining-form "defn"
+                                                          :visibility "public"}
+                                       ["example.b" "y"] {:defining-form "def"
+                                                          :visibility "private"}
+                                       ["example.a" "z"] {:defining-form "defmacro"
+                                                          :visibility "public"}})]
+        (is (= [0 2]
+               (group-layout-node-indices
+                (chip-selection/with-selected-defining-forms
+                  base :group-layout #{"defn" "defmacro"}))))
+        (is (= [0 2]
+               (group-layout-node-indices
+                (chip-selection/with-selected-visibilities
+                  base :group-layout #{"public"}))))
+        (is (= [0 1 2]
+               (group-layout-node-indices
+                (-> base
+                    (chip-selection/with-selected-defining-forms
+                      :group-layout #{"def"})
+                    (chip-selection/with-selected-visibilities
+                      :group-layout #{"public"})))))))))
 
 (defn- filtered-var-indices
   "Returns the indices of the vars that pass the filter tab selection. A var
@@ -1037,28 +1067,35 @@
   [state]
   (let [selected-tag-ids (chip-selection/tag-ids state :filters)
         selected-namespaces (chip-selection/namespaces state :filters)
+        selected-defining-forms (chip-selection/defining-forms state :filters)
+        selected-visibilities (chip-selection/visibilities state :filters)
         disabled-tag-ids (chip-selection/disabled-tag-ids state :filters)
         disabled-namespaces (chip-selection/disabled-namespaces state :filters)
-        tag-indices (when (seq selected-tag-ids)
-                      (tag/tag-var-indices-for-all-tag-ids (:vars state)
-                                                           (:tag-associations state)
-                                                           (:tags state)
-                                                           selected-tag-ids))
-        namespace-indices (when (seq selected-namespaces)
-                            (namespace-filter/var-indices-for-namespaces
-                             (:vars state)
-                             selected-namespaces))
-        selected-indices (cond
-                           (and tag-indices namespace-indices)
-                           (set/intersection tag-indices namespace-indices)
-
-                           tag-indices
-                           tag-indices
-
-                           namespace-indices
-                           namespace-indices
-
-                           :else
+        disabled-defining-forms (chip-selection/disabled-defining-forms state :filters)
+        disabled-visibilities (chip-selection/disabled-visibilities state :filters)
+        selected-index-sets (remove nil?
+                                    [(when (seq selected-tag-ids)
+                                       (tag/tag-var-indices-for-all-tag-ids
+                                        (:vars state)
+                                        (:tag-associations state)
+                                        (:tags state)
+                                        selected-tag-ids))
+                                     (when (seq selected-namespaces)
+                                       (namespace-filter/var-indices-for-namespaces
+                                        (:vars state)
+                                        selected-namespaces))
+                                     (when (seq selected-defining-forms)
+                                       (var-filter/var-indices-for-defining-forms
+                                        (:vars state)
+                                        (:var-metadata state)
+                                        selected-defining-forms))
+                                     (when (seq selected-visibilities)
+                                       (var-filter/var-indices-for-visibilities
+                                        (:vars state)
+                                        (:var-metadata state)
+                                        selected-visibilities))])
+        selected-indices (if (seq selected-index-sets)
+                           (apply set/intersection selected-index-sets)
                            (set (range (count (:vars state)))))
         disabled-indices (cond-> #{}
                            (seq disabled-tag-ids)
@@ -1069,7 +1106,17 @@
                            (seq disabled-namespaces)
                            (into (namespace-filter/var-indices-for-namespaces
                                   (:vars state)
-                                  disabled-namespaces)))]
+                                  disabled-namespaces))
+                           (seq disabled-defining-forms)
+                           (into (var-filter/var-indices-for-defining-forms
+                                  (:vars state)
+                                  (:var-metadata state)
+                                  disabled-defining-forms))
+                           (seq disabled-visibilities)
+                           (into (var-filter/var-indices-for-visibilities
+                                  (:vars state)
+                                  (:var-metadata state)
+                                  disabled-visibilities)))]
     (set/difference selected-indices disabled-indices)))
 
 (deftest test-filtered-var-indices
@@ -1113,7 +1160,38 @@
     (testing "a disabled namespace hides the vars in it"
       (is (= #{2}
              (filtered-var-indices
-              (chip-selection/with-disabled-namespaces base :filters #{"example.a"})))))))
+              (chip-selection/with-disabled-namespaces base :filters #{"example.a"}))))))
+  (let [base {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"]]
+              :var-metadata {["example.a" "x"] {:defining-form "defn"
+                                                :visibility "public"}
+                             ["example.a" "y"] {:defining-form "def"
+                                                :visibility "private"}
+                             ["example.b" "z"] {:defining-form "defn"
+                                                :visibility "private"}}}]
+    (testing "only the vars with the selected defining forms are visible"
+      (is (= #{0 2}
+             (filtered-var-indices
+              (chip-selection/with-selected-defining-forms
+                base :filters #{"defn"})))))
+    (testing "only the vars with the selected visibilities are visible"
+      (is (= #{1 2}
+             (filtered-var-indices
+              (chip-selection/with-selected-visibilities
+                base :filters #{"private"})))))
+    (testing "the filters combine"
+      (is (= #{2}
+             (filtered-var-indices
+              (-> base
+                  (chip-selection/with-selected-defining-forms :filters #{"defn"})
+                  (chip-selection/with-selected-visibilities :filters #{"private"}))))))
+    (testing "a disabled defining form hides its vars"
+      (is (= #{1}
+             (filtered-var-indices
+              (chip-selection/with-disabled-defining-forms base :filters #{"defn"})))))
+    (testing "a disabled visibility hides its vars"
+      (is (= #{0}
+             (filtered-var-indices
+              (chip-selection/with-disabled-visibilities base :filters #{"private"})))))))
 
 (defn- visible-node-indices
   "Returns the indices of the nodes that are visible. A node is visible when it
@@ -1514,31 +1592,43 @@
   is [:monolithic]."
   [state]
   (let [selected-namespaces (vec (sort (chip-selection/namespaces state :group-layout)))
-        selected-tag-ids (vec (sort (chip-selection/tag-ids state :group-layout)))]
+        selected-tag-ids (vec (sort (chip-selection/tag-ids state :group-layout)))
+        selected-defining-forms (vec (sort (chip-selection/defining-forms state :group-layout)))
+        selected-visibilities (vec (sort (chip-selection/visibilities state :group-layout)))]
     (if (or (seq selected-namespaces)
-            (seq selected-tag-ids))
-      [:groups selected-namespaces selected-tag-ids]
+            (seq selected-tag-ids)
+            (seq selected-defining-forms)
+            (seq selected-visibilities))
+      [:groups selected-namespaces selected-tag-ids
+       selected-defining-forms selected-visibilities]
       [:monolithic])))
 
 (deftest test-current-group-layout-signature
-  (is (= [:groups ["example.a"] []]
+  (is (= [:groups ["example.a"] [] [] []]
          (current-group-layout-signature
           (chip-selection/with-selected-namespaces {} :group-layout #{"example.a"}))))
-  (is (= [:groups ["example.a" "example.b"] []]
+  (is (= [:groups ["example.a" "example.b"] [] [] []]
          (current-group-layout-signature
           (chip-selection/with-selected-namespaces
             {} :group-layout #{"example.b" "example.a"}))))
-  (is (= [:groups [] [3]]
+  (is (= [:groups [] [3] [] []]
          (current-group-layout-signature
           (chip-selection/with-selected-tag-ids {} :group-layout #{3}))))
-  (is (= [:groups [] [1 2]]
+  (is (= [:groups [] [1 2] [] []]
          (current-group-layout-signature
           (chip-selection/with-selected-tag-ids {} :group-layout #{2 1}))))
-  (is (= [:groups ["example.a"] [1]]
+  (is (= [:groups ["example.a"] [1] [] []]
          (current-group-layout-signature
           (-> {}
               (chip-selection/with-selected-namespaces :group-layout #{"example.a"})
               (chip-selection/with-selected-tag-ids :group-layout #{1})))))
+  (is (= [:groups [] [] ["defmacro" "defn"] ["private" "public"]]
+         (current-group-layout-signature
+          (-> {}
+              (chip-selection/with-selected-defining-forms
+                :group-layout #{"defn" "defmacro"})
+              (chip-selection/with-selected-visibilities
+                :group-layout #{"public" "private"})))))
   (is (= [:monolithic] (current-group-layout-signature {})))
   (testing "the filter tab does not affect the groups"
     (is (= [:monolithic]
@@ -1550,7 +1640,9 @@
   to the same group, which makes the group layout a monolithic layout."
   [state]
   (let [selected-namespaces (chip-selection/namespaces state :group-layout)
-        selected-tag-ids (chip-selection/tag-ids state :group-layout)]
+        selected-tag-ids (chip-selection/tag-ids state :group-layout)
+        selected-defining-forms (chip-selection/defining-forms state :group-layout)
+        selected-visibilities (chip-selection/visibilities state :group-layout)]
     (cond
       (seq selected-namespaces)
       (group-layout/namespace-groups (:vars state))
@@ -1560,6 +1652,12 @@
                                            (:tag-associations state)
                                            (:tags state)
                                            selected-tag-ids)
+
+      (seq selected-defining-forms)
+      (var-filter/defining-form-groups (:vars state) (:var-metadata state))
+
+      (seq selected-visibilities)
+      (var-filter/visibility-groups (:vars state) (:var-metadata state))
 
       :else
       (vec (repeat (count (:vars state)) :monolithic)))))
@@ -1579,6 +1677,22 @@
       (is (= [1 2]
              (groups-for-state
               (chip-selection/with-selected-tag-ids base :group-layout #{1 2})))))
+    (testing "the vars are grouped by the selected defining forms"
+      (is (= ["defn" "def"]
+             (groups-for-state
+              (-> base
+                  (assoc :var-metadata {["example.a" "x"] {:defining-form "defn"}
+                                        ["example.b" "y"] {:defining-form "def"}})
+                  (chip-selection/with-selected-defining-forms
+                    :group-layout #{"def" "defn"}))))))
+    (testing "the vars are grouped by the selected visibilities"
+      (is (= ["public" "private"]
+             (groups-for-state
+              (-> base
+                  (assoc :var-metadata {["example.a" "x"] {:visibility "public"}
+                                        ["example.b" "y"] {:visibility "private"}})
+                  (chip-selection/with-selected-visibilities
+                    :group-layout #{"public" "private"}))))))
     (testing "all vars belong to the same group when nothing is selected"
       (is (= [:monolithic :monolithic]
              (groups-for-state base))))
@@ -3843,7 +3957,11 @@
                            state-atom
                            :group-layout
                            (:namespace-colors @state-atom)
-                           font))
+                           font)
+                          (var-filter/defining-form-filter-list
+                            state-atom :group-layout font)
+                          (var-filter/visibility-filter-list
+                           state-atom :group-layout font))
 
     :filters
     (layouts/vertically-2 {}
@@ -3852,7 +3970,11 @@
                            state-atom
                            :filters
                            (:namespace-colors @state-atom)
-                           font))
+                           font)
+                          (var-filter/defining-form-filter-list
+                            state-atom :filters font)
+                          (var-filter/visibility-filter-list
+                           state-atom :filters font))
 
     :cart
     {:local-id :cart-content
@@ -4418,113 +4540,125 @@
                            (< (or (:height node) 0) 100000)))
                     nodes))))))
 
-(defn spring-view [dependency-graph]
-  (state/load-state!)
-  (let [{:keys [vars layout edges]} (clodin-spring-layout/graph-layout dependency-graph
-                                                                       {:node-distance graph-node-distance})
-        node-count (long (:node-count layout))
-        front-segments (mapv (fn [_]
-                               (.allocate ^Arena (:arena layout)
-                                          (max 1 (* 2 node-count 4))))
-                             (range simulation-front-buffer-count))
-        [initial-viewport-width initial-viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
-        initial-canvas-height initial-viewport-height
-        position-array (float-array (int (element-count node-count)))
-        _ (copy-positions-to-array! (:positions layout) position-array node-count)
-        initial-content (graph-content-transform initial-viewport-width initial-canvas-height
-                                                 position-array node-count 1.0)
-        state-atom (dependable-atom/atom
-                    (merge {:front-segments front-segments
-                            :front-index 0
-                            :position-array position-array
-                            :positions-array nil
-                            :version 0
-                            :settled? false
-                            :vars vars
-                            :namespace-colors (namespace-colors vars)
-                            :edges edges
-                            :node-count node-count
-                            :scale 1.0
-                            :meta-down? false
-                            :selected-index nil
-                            :selected-var nil
-                            :cart []
-                            :var-search {:text ""
-                                         :selected-index 0}
-                            :show-only-cart? false
-                            :drag-start nil
-                            :drag-current nil
-                            :dragging? false
-                            :active-tab :group-layout
-                            :chip-selections {:group-layout {}
-                                              :filters {}}
-                            :group-layout-signature nil
-                            :simulation-token (Object.)
-                            :filter-panel-hidden? false
-                            :scroll-state-atom (dependable-atom/atom
-                                                (centered-scroll initial-viewport-width initial-canvas-height
-                                                                 (:width initial-content) (:height initial-content)))
-                            :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
-                            :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
-                            :last-window-width initial-viewport-width
-                            :last-window-height initial-viewport-height
-                            :canvas-width initial-viewport-width
-                            :canvas-height initial-canvas-height
-                            :simulation-running? false
-                            :simulation-error nil
-                            :layout layout
-                            :node-distance graph-node-distance
-                            :position-lock (Object.)}
-                           (tag/initial-state)))]
-    (copy-positions! (:positions layout) (nth front-segments 0) node-count)
-    (if (pos? node-count)
-      (do
-        (swap! state-atom assoc :simulation-running? true)
-        (start-simulation! layout state-atom graph-node-distance
-                           simulation-total-iterations simulation-chunk-size
-                           (max 0.01 (* 0.001 graph-node-distance))))
-      (swap! state-atom assoc
-             :settled? true
-             :positions-array (float-array 0)
-             :simulation-running? false))
-    (with-meta
-      (fn [_dependency-graph]
-        (let [state @state-atom
-              {:keys [settled? last-window-width last-window-height scroll-state-atom
-                      canvas-width canvas-height]} state
-              [viewport-width viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
-              new-canvas-width viewport-width
-              new-canvas-height viewport-height]
-          (when (and last-window-width
-                     (or (not= viewport-width last-window-width)
-                         (not= viewport-height last-window-height)))
-            (swap! state-atom assoc
-                   :last-window-width viewport-width
-                   :last-window-height viewport-height))
-          (when (or (not= new-canvas-width canvas-width)
-                    (not= new-canvas-height canvas-height))
+(defn- spring-view-var-definitions
+  "Returns the var definitions that the spring view gets as an argument, or the
+  definitions of the analysis that was loaded with analyze!."
+  [var-definitions]
+  (or var-definitions
+      (when (bound? #'analysis)
+        (:var-definitions (var-get #'analysis)))
+      []))
+
+(defn spring-view [dependency-graph & [{:keys [var-definitions]}]]
+  (let [var-definitions (spring-view-var-definitions var-definitions)]
+    (state/load-state!)
+    (let [{:keys [vars layout edges]} (clodin-spring-layout/graph-layout dependency-graph
+                                                                         {:node-distance graph-node-distance})
+          node-count (long (:node-count layout))
+          front-segments (mapv (fn [_]
+                                 (.allocate ^Arena (:arena layout)
+                                            (max 1 (* 2 node-count 4))))
+                               (range simulation-front-buffer-count))
+          [initial-viewport-width initial-viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
+          initial-canvas-height initial-viewport-height
+          position-array (float-array (int (element-count node-count)))
+          _ (copy-positions-to-array! (:positions layout) position-array node-count)
+          initial-content (graph-content-transform initial-viewport-width initial-canvas-height
+                                                   position-array node-count 1.0)
+          state-atom (dependable-atom/atom
+                      (merge {:front-segments front-segments
+                              :front-index 0
+                              :position-array position-array
+                              :positions-array nil
+                              :version 0
+                              :settled? false
+                              :vars vars
+                              :namespace-colors (namespace-colors vars)
+                              :edges edges
+                              :node-count node-count
+                              :scale 1.0
+                              :meta-down? false
+                              :selected-index nil
+                              :selected-var nil
+                              :cart []
+                              :var-search {:text ""
+                                           :selected-index 0}
+                              :show-only-cart? false
+                              :drag-start nil
+                              :drag-current nil
+                              :dragging? false
+                              :active-tab :group-layout
+                              :chip-selections {:group-layout {}
+                                                :filters {}}
+                              :group-layout-signature nil
+                              :simulation-token (Object.)
+                              :filter-panel-hidden? false
+                              :scroll-state-atom (dependable-atom/atom
+                                                  (centered-scroll initial-viewport-width initial-canvas-height
+                                                                   (:width initial-content) (:height initial-content)))
+                              :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                              :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                              :last-window-width initial-viewport-width
+                              :last-window-height initial-viewport-height
+                              :canvas-width initial-viewport-width
+                              :canvas-height initial-canvas-height
+                              :simulation-running? false
+                              :simulation-error nil
+                              :layout layout
+                              :node-distance graph-node-distance
+                              :position-lock (Object.)
+                              :var-metadata (var-metadata/metadata-by-var var-definitions)
+                              :namespace-var-counts (var-metadata/namespace-var-counts vars)}
+                             (tag/initial-state)))]
+      (copy-positions! (:positions layout) (nth front-segments 0) node-count)
+      (if (pos? node-count)
+        (do
+          (swap! state-atom assoc :simulation-running? true)
+          (start-simulation! layout state-atom graph-node-distance
+                             simulation-total-iterations simulation-chunk-size
+                             (max 0.01 (* 0.001 graph-node-distance))))
+        (swap! state-atom assoc
+               :settled? true
+               :positions-array (float-array 0)
+               :simulation-running? false))
+      (with-meta
+        (fn [_dependency-graph]
+          (let [state @state-atom
+                {:keys [settled? last-window-width last-window-height scroll-state-atom
+                        canvas-width canvas-height]} state
+                [viewport-width viewport-height] (current-viewport-size graph-canvas-width graph-canvas-height)
+                new-canvas-width viewport-width
+                new-canvas-height viewport-height]
+            (when (and last-window-width
+                       (or (not= viewport-width last-window-width)
+                           (not= viewport-height last-window-height)))
+              (swap! state-atom assoc
+                     :last-window-width viewport-width
+                     :last-window-height viewport-height))
+            (when (or (not= new-canvas-width canvas-width)
+                      (not= new-canvas-height canvas-height))
             ;; Keep the view centered when the area where the graph is drawn
             ;; changes size, for example when the source panel is opened.
-            (swap! scroll-state-atom
-                   (fn [scroll]
-                     (-> scroll
-                         (update :x + (/ (- (double new-canvas-width) (double canvas-width)) 2.0))
-                         (update :y + (/ (- (double new-canvas-height) (double canvas-height)) 2.0)))))
-            (swap! state-atom assoc
-                   :canvas-width new-canvas-width
-                   :canvas-height new-canvas-height))
-          (when-not settled?
-            (animation/time!)
-            (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
-          (let [state @state-atom
-                signature (current-group-layout-signature state)]
+              (swap! scroll-state-atom
+                     (fn [scroll]
+                       (-> scroll
+                           (update :x + (/ (- (double new-canvas-width) (double canvas-width)) 2.0))
+                           (update :y + (/ (- (double new-canvas-height) (double canvas-height)) 2.0)))))
+              (swap! state-atom assoc
+                     :canvas-width new-canvas-width
+                     :canvas-height new-canvas-height))
+            (when-not settled?
+              (animation/time!)
+              (animation/swap-state! animation/set-wake-up animation-wake-up-milliseconds))
+            (let [state @state-atom
+                  signature (current-group-layout-signature state)]
             ;; Generate the layout whenever the groups selected on the group
             ;; layout tab change. Without a group selection the signature is
             ;; [:monolithic] and this generates the regular monolithic layout.
-            (when (not= signature (:group-layout-signature state))
-              (apply-group-layout! state-atom signature)))
-          (spring-scene state-atom)))
-      {::state-atom state-atom})))
+              (when (not= signature (:group-layout-signature state))
+                (apply-group-layout! state-atom signature)))
+            (spring-scene state-atom)))
+        {::state-atom state-atom}))))
 
 (defn analyze! [source-directory]
   (def clj-kondo-analysis (clojure-scope/clj-kondo-analysis source-directory
@@ -4550,7 +4684,8 @@
 
   (reset! state/file-name "temp/clojure-scope-state.edn")
   (analyze! "src")
-  [spring-view (:dependency-graph analysis #_core-analysis)])
+  [spring-view (:dependency-graph analysis #_core-analysis)
+   {:var-definitions (:var-definitions analysis)}])
 
 #_(application/def-start tagging-view-demo)
 (application/def-start spring-view-demo)
