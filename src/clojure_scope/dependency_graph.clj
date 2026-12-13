@@ -1118,11 +1118,13 @@
 (defn- visible-node-indices
   "Returns the indices of the nodes that are visible. A node is visible when it
   belongs to a group selected on the group layout tab and passes the filter tab
-  selection. When show only cart is on, only the vars in the cart are visible."
+  selection. When show only cart is on and the cart is not empty, only the vars
+  in the cart are visible. An empty cart does not hide all the vars."
   [state]
   (let [visible-indices (set/intersection (set (group-layout-node-indices state))
                                           (filtered-var-indices state))]
-    (if (:show-only-cart? state)
+    (if (and (:show-only-cart? state)
+             (seq (:cart state)))
       (set/intersection visible-indices (cart-node-indices state))
       visible-indices)))
 
@@ -1157,11 +1159,12 @@
               (assoc base
                      :show-only-cart? true
                      :cart [["example.a" "x"] ["example.a" "y"]]))))
-      (is (= #{}
-             (visible-node-indices
-              (assoc base
-                     :show-only-cart? true
-                     :cart [])))))))
+      (testing "an empty cart does not hide the vars"
+        (is (= #{0 1 2}
+               (visible-node-indices
+                (assoc base
+                       :show-only-cart? true
+                       :cart []))))))))
 
 (defn- visible-edges
   [edges visible-node-indices]
