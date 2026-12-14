@@ -7,12 +7,12 @@
 
     clojure -M:prof
 
-  Then evaluate the forms in the comment below one by one.")
+  Then evaluate the forms in the comment below one by one."
+  (:require
+   [clj-async-profiler.core :as prof]
+   [clojure-scope.dependency-graph :as graph]))
 
 (comment
-  ;; Load the profiler and the application namespaces.
-  (require '[clj-async-profiler.core :as prof])
-  (require '[clojure-scope.dependency-graph :as graph])
 
   ;; Open the profiler web UI at http://localhost:8080. The generated
   ;; flamegraphs are also listed there.
