@@ -1,78 +1,45 @@
 (ns profiling
-  "REPL helpers for profiling clojure-scope with clj-async-profiler.
+  "Rich comment with REPL helpers for profiling clojure-scope with
+  clj-async-profiler.
 
-  Start a REPL with the :prof alias, for example:
+  Start the REPL with the :prof alias so that clj-async-profiler is on the
+  classpath:
 
     clojure -M:prof
 
-  Then load this namespace and start the profiler UI:
+  Then evaluate the forms in the comment below one by one.")
 
-    (require 'profiling)
-    (profiling/serve-profiler-ui!)
-    (profiling/start-app!)
+(comment
+  ;; Load the profiler and the application namespaces.
+  (require '[clj-async-profiler.core :as prof])
+  (require '[clojure-scope.dependency-graph :as graph])
 
-  Pan the graph, then stop the profile:
+  ;; Open the profiler web UI at http://localhost:8080. The generated
+  ;; flamegraphs are also listed there.
+  (prof/serve-ui 8080)
 
-    (profiling/start-profiling!)
-    ;; pan the graph for a while
-    (profiling/stop-profiling!)
+  ;; Use a shorter sampling interval than the default 1 ms. This gives enough
+  ;; samples for a short panning test.
+  (prof/set-default-profiling-options {:interval 200000})
 
-  The flamegraph is written under clj-async-profiler's results directory and
-  is also listed in the profiler UI."
-  (:require
-   [clj-async-profiler.core :as async-profiler]
-   [clojure-scope.dependency-graph :as dependency-graph]))
+  ;; Start the clojure-scope spring view application.
+  (graph/start)
 
-(def default-profiler-port
-  "The port of the clj-async-profiler web UI."
-  8080)
+  ;; Profile CPU time. Pan the graph for 10-20 seconds after this form, then
+  ;; evaluate the prof/stop form below.
+  (prof/start {:event :cpu})
 
-(def default-sampling-interval-nanoseconds
-  "A 0.2 ms sampling interval, which is fine enough for short panning tests."
-  200000)
+  ;; If the slowness is in waiting or locking rather than CPU work, use the
+  ;; wall clock event instead.
+  #_(prof/start {:event :wall})
 
-(defn start-app!
-  "Starts the clojure-scope spring view application."
-  []
-  (dependency-graph/start)
-  :application-started)
+  ;; Stop the profile and generate a flamegraph. The form returns the path to
+  ;; the generated HTML file.
+  (prof/stop {:title "pan with filters panel"})
 
-(defn serve-profiler-ui!
-  "Starts the clj-async-profiler web UI and returns its URL."
-  ([] (serve-profiler-ui! default-profiler-port))
-  ([port]
-   (async-profiler/serve-ui port)
-   (str "http://localhost:" port)))
+  ;; List the events that this platform supports.
+  #_(prof/list-event-types)
 
-(defn start-profiling!
-  "Starts sampling the current process. Options are passed to
-  clj-async-profiler.core/start. The default interval is shorter than the
-  profiler's one millisecond default so that a short panning test gets enough
-  samples."
-  ([] (start-profiling! {}))
-  ([options]
-   (async-profiler/start (merge {:interval default-sampling-interval-nanoseconds}
-                                options))
-   :profiling-started))
-
-(defn stop-profiling!
-  "Stops sampling and generates a flamegraph. Returns its file name. Options
-  are passed to clj-async-profiler.core/stop, for example :title."
-  ([] (stop-profiling! {}))
-  ([options]
-   (async-profiler/stop (merge {:title "clojure-scope"}
-                               options))))
-
-(defn profile-panning!
-  "Starts a CPU profile and reminds you to pan the graph. Call
-  stop-profiling! when the panning test is done."
-  []
-  (start-profiling! {:event :cpu})
-  :pan-the-graph-then-call-stop-profiling!)
-
-(defn profile-panning-with-wall-clock!
-  "Starts a profile that also sees waiting and locking time. Call
-  stop-profiling! when the panning test is done."
-  []
-  (start-profiling! {:event :wall})
-  :pan-the-graph-then-call-stop-profiling!)
+  ;; Profile a fixed duration. This is useful for automated experiments, but
+  ;; not for manual panning because the form blocks for the whole duration.
+  #_(prof/profile-for 10 {:title "ten second profile"}))
