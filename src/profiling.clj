@@ -13,6 +13,24 @@
    [clojure-scope.dependency-graph :as dependency-graph]))
 
 (comment
+  ;; Keep the profiles inside the project instead of /tmp. The property is
+  ;; read when clj-async-profiler.core is loaded, so also update the already
+  ;; loaded private temp-directory var.
+  (let [output-directory (java.io.File. (System/getProperty "user.dir")
+                                        "target/profiler")
+        profiler-directory (java.io.File. output-directory
+                                          "clj-async-profiler")
+        results-directory (java.io.File. profiler-directory "results")
+        internal-directory (java.io.File. profiler-directory "internal")
+        temp-directory-var (ns-resolve 'clj-async-profiler.core
+                                       'temp-directory)]
+    (.mkdirs results-directory)
+    (.mkdirs internal-directory)
+    (System/setProperty "clj-async-profiler.output-dir"
+                        (.getAbsolutePath output-directory))
+    (alter-var-root temp-directory-var
+                    (constantly profiler-directory))
+    (.getAbsolutePath results-directory))
 
   ;; Open the profiler web UI at http://localhost:8080. The generated
   ;; flamegraphs are also listed there.
