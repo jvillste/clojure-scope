@@ -10,50 +10,35 @@
   Then evaluate the forms in the comment below one by one."
   (:require
    [clj-async-profiler.core :as clj-async-profiler]
-   [clojure-scope.dependency-graph :as dependency-graph]))
+   [clojure-scope.dependency-graph :as dependency-graph]
+   [clojure.java.io :as io]))
 
 (comment
   ;; Keep the profiles inside the project instead of /tmp. The property is
   ;; read when clj-async-profiler.core is loaded, so also update the already
   ;; loaded private temp-directory var.
-  (let [output-directory (java.io.File. (System/getProperty "user.dir")
-                                        "target/profiler")
-        profiler-directory (java.io.File. output-directory
-                                          "clj-async-profiler")
-        results-directory (java.io.File. profiler-directory "results")
-        internal-directory (java.io.File. profiler-directory "internal")
-        temp-directory-var (ns-resolve 'clj-async-profiler.core
-                                       'temp-directory)]
-    (.mkdirs results-directory)
-    (.mkdirs internal-directory)
+  (let [profiler-directory (str (System/getProperty "user.dir")
+                                "/target")]
     (System/setProperty "clj-async-profiler.output-dir"
-                        (.getAbsolutePath output-directory))
-    (alter-var-root temp-directory-var
-                    (constantly profiler-directory))
-    (.getAbsolutePath results-directory))
+                        profiler-directory)
+    (alter-var-root (ns-resolve 'clj-async-profiler.core
+                                'temp-directory)
+                    (let [root (io/file profiler-directory "clj-async-profiler")]
+                      (.mkdirs (io/file root "results"))
+                      (.mkdirs (io/file root "internal"))
+                      (constantly root)))
+    (clj-async-profiler/set-default-profiling-options {:interval 200000})
+    (clj-async-profiler/serve-ui 8080))
 
-  ;; Open the profiler web UI at http://localhost:8080. The generated
-  ;; flamegraphs are also listed there.
-  (clj-async-profiler/serve-ui 8080)
-
-  ;; Use a shorter sampling interval than the default 1 ms. This gives enough
-  ;; samples for a short panning test.
-  (clj-async-profiler/set-default-profiling-options {:interval 200000})
-
-  ;; Start the clojure-scope spring view application.
   (dependency-graph/start)
 
-  ;; Profile CPU time. Pan the graph for 10-20 seconds after this form, then
-  ;; evaluate the clj-async-profiler/stop form below.
   (clj-async-profiler/start {:event :cpu})
 
   ;; If the slowness is in waiting or locking rather than CPU work, use the
   ;; wall clock event instead.
   #_(clj-async-profiler/start {:event :wall})
 
-  ;; Stop the profile and generate a flamegraph. The form returns the path to
-  ;; the generated HTML file.
-  (clj-async-profiler/stop {:title "pan with filters panel"})
+  (clj-async-profiler/stop {:title "a test"})
 
   ;; List the events that this platform supports.
   #_(clj-async-profiler/list-event-types)

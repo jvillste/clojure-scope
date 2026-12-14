@@ -673,8 +673,8 @@
                            (:x scroll) (:y scroll)
                            canvas-width canvas-height positions node-count)]
         (swap! scroll-state-atom assoc :x new-scroll-x :y new-scroll-y)
-      ;; Bump the version even when the zoom is already clamped, so the view
-      ;; is rebuilt instead of leaving a stale frame on screen.
+        ;; Bump the version even when the zoom is already clamped, so the view
+        ;; is rebuilt instead of leaving a stale frame on screen.
         (swap! state-atom (fn [state]
                             (-> state
                                 (assoc :scale new-scale)
@@ -3478,8 +3478,8 @@
            ((:mouse-event-handler panel) panel wheel-event)))
     (is (= :stop
            ((:mouse-event-handler panel) panel
-                                         {:type :mouse-clicked
-                                          :handling-phase :on-target})))))
+            {:type :mouse-clicked
+             :handling-phase :on-target})))))
 
 (def ^:private minimum-tag-filter-panel-height 90)
 
@@ -5436,8 +5436,8 @@
                      :last-window-height viewport-height))
             (when (or (not= new-canvas-width canvas-width)
                       (not= new-canvas-height canvas-height))
-            ;; Keep the view centered when the area where the graph is drawn
-            ;; changes size, for example when the source panel is opened.
+              ;; Keep the view centered when the area where the graph is drawn
+              ;; changes size, for example when the source panel is opened.
               (swap! scroll-state-atom
                      (fn [scroll]
                        (-> scroll
@@ -5452,9 +5452,9 @@
             (let [state @state-atom
                   signature (current-group-layout-signature state)
                   group-spacing (or (:group-spacing state) 1.0)]
-            ;; Generate the layout whenever the groups selected on the group
-            ;; layout tab change. Without a group selection the signature is
-            ;; [:monolithic] and this generates the regular monolithic layout.
+              ;; Generate the layout whenever the groups selected on the group
+              ;; layout tab change. Without a group selection the signature is
+              ;; [:monolithic] and this generates the regular monolithic layout.
               (cond
                 (not= signature (:group-layout-signature state))
                 (apply-group-layout! state-atom signature)
