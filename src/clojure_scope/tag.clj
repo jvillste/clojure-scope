@@ -128,23 +128,38 @@
     (is (= #{2} (tag-var-indices vars associations 2)))
     (is (= #{} (tag-var-indices vars associations 3)))))
 
+(def ^:private tag-var-counts-cache
+  "The tag var counts of the last tag associations map. The map is immutable
+  and changes only when the tags change, so comparing its identity avoids
+  counting all associations again for every var label."
+  (atom nil))
+
 (defn tag-var-counts
   "Returns the number of vars that are directly associated with every tag.
   The tag hierarchy is not considered."
   [tag-associations]
-  (reduce (fn [counts [_var tag-ids]]
-            (reduce (fn [counts tag-id]
-                      (update counts tag-id (fnil inc 0)))
-                    counts
-                    tag-ids))
-          {}
-          tag-associations))
+  (let [[cached-associations cached-counts] @tag-var-counts-cache]
+    (if (identical? cached-associations tag-associations)
+      cached-counts
+      (let [counts (reduce (fn [counts [_var tag-ids]]
+                             (reduce (fn [counts tag-id]
+                                       (update counts tag-id (fnil inc 0)))
+                                     counts
+                                     tag-ids))
+                           {}
+                           tag-associations)]
+        (reset! tag-var-counts-cache [tag-associations counts])
+        counts))))
 
 (deftest test-tag-var-counts
   (is (= {1 2 2 1}
          (tag-var-counts {["example.a" "x"] #{1}
                           ["example.b" "y"] #{1 2}})))
-  (is (= {} (tag-var-counts {}))))
+  (is (= {} (tag-var-counts {})))
+  (let [associations {["example.a" "x"] #{1}}]
+    (testing "the counts are reused for the same associations"
+      (is (identical? (tag-var-counts associations)
+                      (tag-var-counts associations))))))
 
 (defn tag-label
   "Returns the label of a tag with the number of its directly associated vars
@@ -914,7 +929,7 @@
    (chip/node [:tag (:id tag)]
               color
               true
-              (chip/text (tag-label tag tag-var-counts) chip/text-color font)
+              (chip/lazy-static-text (tag-label tag tag-var-counts) chip/text-color font)
               (fn [node event]
                 (graph-chip-mouse-event-handler state-atom tag node event)))))
 

@@ -32,7 +32,7 @@
    [fungl.view-compiler :as view-compiler]
    [medley.core :as medley])
   (:import
-   (java.awt BasicStroke Color RenderingHints)
+   (java.awt BasicStroke Color Graphics2D RenderingHints)
    (java.awt.geom Ellipse2D$Double Path2D$Double)
    (java.lang.foreign Arena MemorySegment ValueLayout)))
 
@@ -641,8 +641,8 @@
   (is (> (wheel-zoom-multiplier {:precise-wheel-rotation -1.0}) 1.0))
   (is (= 1.0 (wheel-zoom-multiplier {:precise-wheel-rotation 0.0})))
   (is (< (wheel-zoom-multiplier {:precise-wheel-rotation 0.0 :wheel-rotation 1}) 1.0))
-  (is (< (Math/abs (- (wheel-zoom-multiplier {:wheel-rotation -1})
-                      zoom-factor))
+  (is (< (Math/abs (- (double (wheel-zoom-multiplier {:wheel-rotation -1}))
+                      (double zoom-factor)))
          1.0e-9)))
 
 (defn spring-view-mouse-event-handler [state-atom _node event]
@@ -765,7 +765,7 @@
   "Returns the settled positions, or a snapshot of the current animation
   front buffer. The snapshot keeps the content size and the drawing of one
   frame consistent even when the simulation publishes a newer frame."
-  [state]
+  ^floats [state]
   (or (:positions-array state)
       (let [node-count (long (:node-count state))
             positions (float-array (int (element-count node-count)))]
@@ -2109,7 +2109,7 @@
                      :chip-selections {:group-layout {:namespaces #{"example.a"}}}
                      :version 0})]
     (apply-group-layout! state-atom [:groups ["example.a"] []])
-    (let [positions (:positions-array @state-atom)
+    (let [^floats positions (:positions-array @state-atom)
           node-position (fn [node-index]
                           [(aget positions (int (* 2 node-index)))
                            (aget positions (int (inc (* 2 node-index))))])
@@ -2391,7 +2391,7 @@
 
 (defn- draw-graph!
   [state-atom ^floats positions visible-node-indices visible-edges
-   graphics width height _version zoom]
+   ^Graphics2D graphics width height _version zoom]
   (let [{:keys [node-count selected-index canvas-width canvas-height
                 dragging? drag-start drag-current] :as state} @state-atom]
     (when (pos? (long node-count))
@@ -2784,7 +2784,7 @@
          mouse-event-handler (fn [node event]
                                (event-handler state-atom var node event))
          label-text (fn [string font]
-                      (assoc (text string color font)
+                      (assoc (chip/lazy-static-text string color font)
                              :mouse-event-handler mouse-event-handler
                              :can-gain-focus? true))]
      (assoc (layouts/with-margins 10 0 0 10
@@ -2819,7 +2819,7 @@
         text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                            (tree-seq coll? seq label-node))]
     (is (= 2 (count text-nodes)))
-    (is (every? #(= 1 (count (:rows %))) text-nodes))
+    (is (every? #(nil? (:rows %)) text-nodes))
     (is (= ["example.namespace" (apply str (repeat 300 "x"))]
            (:local-id label-node)))))
 
@@ -3163,7 +3163,7 @@
   {:type :dependency-graph
    :width width
    :height height
-   :draw-function (fn [graphics node-width node-height node-version node-scale]
+   :draw-function (fn [^Graphics2D graphics node-width node-height node-version node-scale]
                     (draw-graph! state-atom positions visible-node-indices visible-edges
                                  graphics node-width node-height node-version node-scale))
    :image-function-parameter-keys [:width :height :version :scale]
@@ -3478,8 +3478,8 @@
            ((:mouse-event-handler panel) panel wheel-event)))
     (is (= :stop
            ((:mouse-event-handler panel) panel
-            {:type :mouse-clicked
-             :handling-phase :on-target})))))
+                                         {:type :mouse-clicked
+                                          :handling-phase :on-target})))))
 
 (def ^:private minimum-tag-filter-panel-height 90)
 
@@ -4209,124 +4209,96 @@
                                 {:vars [["example.a" "alpha"]]
                                  :canvas-height 700}))))))
 
-(defn- node-position
-  "Returns the position and the size of the node with the given local id
-  relative to the root of the given laid out scene graph, or nil when there is
-  no such node."
-  [local-id node]
-  (letfn [(search [node x y]
-            (let [x (+ x (or (:x node) 0))
-                  y (+ y (or (:y node) 0))]
-              (if (= local-id (:local-id node))
-                {:x x
-                 :y y
-                 :width (:width node)
-                 :height (:height node)}
-                (some (fn [child]
-                        (search child x y))
-                      (:children node)))))]
-    (search node 0 0)))
+(defn- place-search-box-and-suggestions
+  "Places the search box at the origin and the suggestions above it with the
+  right edges aligned. Only the measured sizes are used, so the search box
+  does not have to be laid out first."
+  [node]
+  (let [[search-box dropdown] (:children node)
+        placed-search-box (placing/place-child search-box
+                                               0
+                                               0
+                                               (:width search-box)
+                                               (:height search-box))]
+    (assoc node
+           :children
+           (if dropdown
+             [placed-search-box
+              (placing/place-child dropdown
+                                   (- (:width search-box) (:width dropdown))
+                                   (- (:height dropdown))
+                                   (:width dropdown)
+                                   (:height dropdown))]
+             [placed-search-box]))))
 
-(deftest test-node-position
-  (let [scene {:x 10
-               :y 20
-               :width 100
-               :height 100
-               :children [{:x 5 :y 5 :width 10 :height 10}
-                          {:local-id :target
-                           :x 15
-                           :y 25
-                           :width 30
-                           :height 40}]}]
-    (is (= {:x 25 :y 45 :width 30 :height 40}
-           (node-position :target scene)))
-    (is (nil? (node-position :missing scene)))))
+(deftest test-place-search-box-and-suggestions
+  (with-bindings (application/create-event-handling-state)
+    (let [node {:children [{:type ::search-box :width 230 :height 60}
+                           {:type :search-dropdown :width 400 :height 90}]}
+          placed (place-search-box-and-suggestions node)
+          [search-box dropdown] (:children placed)]
+      (is (= [0 0 230 60]
+             ((juxt :x :y :width :height) search-box)))
+      (is (= [-170 -90 400 90]
+             ((juxt :x :y :width :height) dropdown))))
+    (testing "without suggestions only the search box is placed"
+      (is (= 1 (count (:children (place-search-box-and-suggestions
+                                  {:children [{:width 230 :height 60}]}))))))))
 
-(defn- panel-with-search-suggestions
-  "Returns the tab panel together with the search suggestions. The dropdown is
-  drawn above the panel so that its right edge aligns with the right edge of the
-  search box and its bottom edge aligns with the top edge of the search box. The
-  panel is always the first child so that its compilation path stays the same
-  when the dropdown appears and disappears."
-  [state-atom]
-  (let [panel [tabbed-panel state-atom]
+(defn- search-box-with-suggestions
+  "Returns the search box together with the search suggestions. The
+  suggestions are children of the search box, so they are placed from its
+  measured size instead of from the layout of the whole panel."
+  [state-atom font]
+  (let [search-box (search-box state-atom font)
         dropdown (search-dropdown state-atom)]
-    {:type ::panel-with-search-suggestions
-     :children (cond-> [panel]
+    {:type ::search-box-with-suggestions
+     :children (cond-> [search-box]
                  dropdown
                  (conj dropdown))
-     :get-size (fn [_node available-width available-height]
-                 {:width available-width
-                  :height available-height})
+     :get-size (fn [node _available-width _available-height]
+                 (let [search-box (first (:children node))]
+                   {:width (:width search-box)
+                    :height (:height search-box)}))
      :available-area-for-children
      (fn [node available-width available-height]
        (repeat (count (:children node))
                {:available-width available-width
                 :available-height available-height}))
-     :make-layout
-     (fn [node]
-       (let [[panel dropdown] (:children node)
-             laid-out-panel (layout/make-layout panel)
-             panel-y (or (:y panel) 0)
-             placed-panel (placing/place-child laid-out-panel
-                                               0
-                                               panel-y
-                                               (:width panel)
-                                               (:height panel))]
-         (assoc node
-                :children
-                (if dropdown
-                  (let [search-box (node-position :var-search laid-out-panel)]
-                    [placed-panel
-                     (placing/place-child
-                      dropdown
-                      (+ (:x search-box)
-                         (:width search-box)
-                         (- (:width dropdown)))
-                      (- (:y search-box)
-                         (:height dropdown))
-                      (:width dropdown)
-                      (:height dropdown))])
-                  [placed-panel]))))}))
+     :make-layout place-search-box-and-suggestions}))
 
-(deftest test-search-suggestions-align-with-the-search-box
+(deftest test-search-suggestions-are-placed-above-the-search-box
   (with-bindings (application/create-event-handling-state)
     (let [state-atom (dependable-atom/atom
-                      {:canvas-height 700
-                       :canvas-width 1000
-                       :tags []
-                       :tag-associations {}
-                       :vars [["example.a" "alpha"]
+                      {:vars [["example.a" "alpha"]
                               ["example.b" "beta"]
                               ["example.c" "gamma"]
                               ["example.d" "delta"]
                               ["example.e" "epsilon"]]
                        :namespace-colors {}
+                       :tags []
+                       :tag-associations {}
                        :active-tab :group-layout
-                       :selected-var nil
                        :filter-panel-hidden? false
                        :var-search {:text "e" :selected-index 0}
                        :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                        :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                        :version 0})
-          scene (panel-with-search-suggestions state-atom)
-          laid-out (layout/layout-scene-graph
+          scene (search-box-with-suggestions state-atom
+                                             (small-spring-graph-font))
+          laid-out (layout/layout-node-in-two-passes
                     (view-compiler/compile-view-calls scene)
                     1000 700)
-          nodes (scene-graph/flatten laid-out)
-          search-box (first (filter #(= :var-search (:local-id %)) nodes))
-          dropdown (first (filter #(= :search-dropdown (:local-id %)) nodes))
-          suggestions (filter (fn [node]
-                                (and (vector? (:local-id node))
-                                     (= :search-suggestion (first (:local-id node)))))
-                              nodes)]
-      (is (= 4 (count suggestions)))
-      (testing "the right edge of the dropdown is the right edge of the search box"
-        (is (= (+ (:x search-box) (:width search-box))
-               (+ (:x dropdown) (:width dropdown)))))
+          [search-box dropdown] (:children laid-out)]
+      (is (= 4 (count (search-suggestions @state-atom))))
+      (testing "the suggestions do not make the search box taller"
+        (is (= (:height search-box) (:height laid-out))))
       (testing "the bottom edge of the dropdown is the top edge of the search box"
-        (is (= (:y search-box)
-               (+ (:y dropdown) (:height dropdown))))))))
+        (is (== (:y search-box)
+                (+ (:y dropdown) (:height dropdown)))))
+      (testing "the right edge of the dropdown is the right edge of the search box"
+        (is (== (+ (:x search-box) (:width search-box))
+                (+ (:x dropdown) (:width dropdown))))))))
 
 (def ^:private visualization-toggle-color [0.30 0.50 0.38])
 
@@ -4448,7 +4420,7 @@
                   :height group-spacing-slider-height})
      :image-function-parameter-keys [:width :height :version :scale]
      :draw-function
-     (fn [graphics width height _version _scale]
+     (fn [^Graphics2D graphics width height _version _scale]
        (let [width (double width)
              height (double height)
              track-y (/ height 2.0)
@@ -4695,7 +4667,7 @@
                                                 (apply layouts/horizontally-2
                                                        {}
                                                        (remove nil?
-                                                               [[search-box state-atom font]
+                                                               [[search-box-with-suggestions state-atom font]
                                                                 [filter-panel-toggle-button state-atom font]]))))
                                               (layouts/flow
                                                (when (contains? #{:group-layout :filters}
@@ -4808,7 +4780,7 @@
         filter-functions (view-call-functions (tab-content state-atom font))]
     (testing "the tabbed panel caches its independent parts as view calls"
       (is (contains? panel-functions tab-content))
-      (is (contains? panel-functions search-box))
+      (is (contains? panel-functions search-box-with-suggestions))
       (is (contains? panel-functions filter-panel-toggle-button)))
     (testing "the filter lists are view calls"
       (is (contains? filter-functions tag/tag-filter-list))
@@ -5241,7 +5213,7 @@
     (assoc (layouts/superimpose graph-scene
                                 (when (or (seq (:tags state))
                                           (seq (:vars state)))
-                                  [panel-with-search-suggestions state-atom]))
+                                  [tabbed-panel state-atom]))
            :mouse-event-handler [spring-scene-wheel-event-handler state-atom])))
 
 (deftest test-spring-scene-keeps-the-graph-as-the-first-child
@@ -5272,7 +5244,7 @@
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= panel-with-search-suggestions (first (second (:children scene)))))))
+        (is (= tabbed-panel (first (second (:children scene)))))))
     (testing "the tabs are shown when there are vars"
       (swap! state-atom assoc
              :tags []
@@ -5281,19 +5253,19 @@
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= panel-with-search-suggestions (first (second (:children scene)))))))
+        (is (= tabbed-panel (first (second (:children scene)))))))
     (testing "with a selected var the graph is still the first child"
       (swap! state-atom assoc :selected-var ["example" "a"])
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= panel-with-search-suggestions (first (second (:children scene)))))))
+        (is (= tabbed-panel (first (second (:children scene)))))))
     (testing "the cart does not add a panel of its own"
       (swap! state-atom assoc :cart [["example.a" "x"]])
       (let [scene (spring-scene state-atom)]
         (is (= 2 (count (:children scene))))
         (is (= :spring-view (:type (first (:children scene)))))
-        (is (= panel-with-search-suggestions (first (second (:children scene)))))))))
+        (is (= tabbed-panel (first (second (:children scene)))))))))
 
 (deftest test-var-tabs-do-not-get-an-unbounded-height
   (with-bindings (application/create-event-handling-state)

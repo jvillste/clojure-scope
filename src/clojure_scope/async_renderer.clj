@@ -116,7 +116,7 @@
                         :content content
                         :rendering? true)))))
     (when @start?
-      (.execute renderers
+      (.execute ^java.util.concurrent.ExecutorService renderers
                 ^Runnable
                 (fn []
                   ;; The renderer writes to the development tools rendering log.

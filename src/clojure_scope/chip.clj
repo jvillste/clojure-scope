@@ -3,7 +3,10 @@
   selecting tags and namespaces."
   (:require
    [clojure.test :refer [deftest is]]
+   [flow-gl.graphics.font :as font]
+   [flow-gl.graphics.text :as text]
    [flow-gl.gui.visuals :as visuals]
+   [fungl.layout :as layout]
    [fungl.layouts :as layouts]))
 
 (def ^:private unselected-color-factor 0.60)
@@ -32,6 +35,49 @@
                        font
                        Double/POSITIVE_INFINITY
                        Double/POSITIVE_INFINITY))
+
+(defn- lazy-text-area-get-size [font node _available-width _available-height]
+  (let [string (:string node)]
+    {:width (if (and string (not= string ""))
+              (font/width font string)
+              0)
+     :height (font/height font)}))
+
+(defn- draw-lazy-text [graphics string color font]
+  (when (and string (not= string ""))
+    (text/draw-rows graphics
+                    (text/rows-for-text color font string Double/POSITIVE_INFINITY))))
+
+(defn lazy-static-text
+  "Creates a text area whose size is measured from the font metrics. The
+  text rows are laid out only when the text is drawn, so building the node
+  does not measure the text. Use this for text that is rendered in a
+  background thread."
+  [string color font]
+  (assert (string? string)
+          "Lazy static text must be given a string")
+  {:type :flow-gl.gui.visuals/text-area
+   :color color
+   :font font
+   :string string
+   :get-size [lazy-text-area-get-size font]
+   :draw-function draw-lazy-text
+   :image-function-parameter-keys [:string :color :font]})
+
+(deftest test-lazy-static-text
+  (let [font (font/built-in-font {:name :monospaced :size 20})
+        node (lazy-static-text "hello" text-color font)
+        static-size (layout/measure (visuals/static-text "hello"
+                                                         text-color
+                                                         font
+                                                         Double/POSITIVE_INFINITY
+                                                         Double/POSITIVE_INFINITY)
+                                    100 100)
+        lazy-size (layout/measure node 100 100)]
+    (is (nil? (:rows node)))
+    (is (= (font/width font "hello") (:width lazy-size)))
+    (is (== (:width static-size) (:width lazy-size)))
+    (is (<= (:height static-size) (:height lazy-size)))))
 
 (defn background-color
   "Returns the background color of a chip. The color of an unselected chip is

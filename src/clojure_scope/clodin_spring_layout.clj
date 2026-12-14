@@ -23,7 +23,7 @@
             [clodin.compiler :refer [defproc defproc- macro struct]]
             [clodin.inspect :as inspect]
             [clojure.test :refer [deftest is testing]])
-  (:import (java.lang.foreign Arena ValueLayout)
+  (:import (java.lang.foreign Arena MemorySegment ValueLayout)
            (java.util Random)))
 
 ;;; ---------------------------------------------------------------------------
@@ -35,15 +35,17 @@
   vector-of-vectors, so that the neighbours of node i are
   indices[offsets[i] .. offsets[i+1])."
   [layout neighbours]
-  (let [counts (mapv count neighbours)
+  (let [^MemorySegment offsets-segment (:offsets layout)
+        ^MemorySegment indices-segment (:indices layout)
+        counts (mapv count neighbours)
         offsets (reductions + 0 counts)]
     (dotimes [node-index (inc (count neighbours))]
-      (.setAtIndex (:offsets layout) ValueLayout/JAVA_LONG node-index
+      (.setAtIndex offsets-segment ValueLayout/JAVA_LONG (long node-index)
                    (long (nth offsets node-index))))
     (doseq [[node-index neighbour-indices] (map-indexed vector neighbours)
             [offset-in-node neighbour-index] (map-indexed vector neighbour-indices)]
-      (.setAtIndex (:indices layout) ValueLayout/JAVA_LONG
-                   (+ (long (nth offsets node-index)) offset-in-node)
+      (.setAtIndex indices-segment ValueLayout/JAVA_LONG
+                   (long (+ (long (nth offsets node-index)) offset-in-node))
                    (long neighbour-index)))))
 
 (defn layout-buffers
@@ -62,10 +64,10 @@
         arena (Arena/ofShared)
         layout {:arena arena
                 :node-count node-count
-                :positions (.allocate arena (* 2 node-count 4))
-                :displacements (.allocate arena (* 2 node-count 4))
-                :offsets (.allocate arena (* (inc node-count) 8))
-                :indices (.allocate arena (* neighbour-count 8))}]
+                :positions (.allocate arena (long (* 2 node-count 4)))
+                :displacements (.allocate arena (long (* 2 node-count 4)))
+                :offsets (.allocate arena (long (* (inc node-count) 8)))
+                :indices (.allocate arena (long (* neighbour-count 8)))}]
     (write-csr! layout neighbours)
     layout))
 
@@ -73,17 +75,19 @@
   "Stores the given vector of [x y] pairs into the positions buffer of the
   layout."
   [layout positions]
-  (doseq [[node-index [x y]] (map-indexed vector positions)]
-    (.setAtIndex (:positions layout) ValueLayout/JAVA_FLOAT (* node-index 2) (float x))
-    (.setAtIndex (:positions layout) ValueLayout/JAVA_FLOAT (inc (* node-index 2)) (float y))))
+  (let [^MemorySegment positions-segment (:positions layout)]
+    (doseq [[node-index [x y]] (map-indexed vector positions)]
+      (.setAtIndex positions-segment ValueLayout/JAVA_FLOAT (long (* node-index 2)) (float x))
+      (.setAtIndex positions-segment ValueLayout/JAVA_FLOAT (long (inc (* node-index 2))) (float y)))))
 
 (defn read-positions
   "Returns the positions stored in the positions buffer of the layout as a
   vector of [x y] pairs."
   [layout]
-  (vec (for [node-index (range (:node-count layout))]
-         [(.getAtIndex (:positions layout) ValueLayout/JAVA_FLOAT (* node-index 2))
-          (.getAtIndex (:positions layout) ValueLayout/JAVA_FLOAT (inc (* node-index 2)))])))
+  (let [^MemorySegment positions-segment (:positions layout)]
+    (vec (for [node-index (range (:node-count layout))]
+           [(.getAtIndex positions-segment ValueLayout/JAVA_FLOAT (long (* node-index 2)))
+            (.getAtIndex positions-segment ValueLayout/JAVA_FLOAT (long (inc (* node-index 2))))]))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Native control flow
