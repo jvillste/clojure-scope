@@ -12,4 +12,8 @@
  :aliases {:run {:main-opts ["-m" "clojure-scope.core"]}
            :render {:main-opts ["-m" "clojure-scope.render"]}
            :test {:extra-paths ["test"]
-                  :main-opts ["-m" "clojure-scope.test-runner"]}}}
+                  :main-opts ["-m" "clojure-scope.test-runner"]}
+           :prof {:extra-deps {com.clojure-goes-fast/clj-async-profiler {:mvn/version "1.1.1"}}
+                  :jvm-opts ["-Djdk.attach.allowAttachSelf=true"
+                             "-XX:+UnlockDiagnosticVMOptions"
+                             "-XX:+DebugNonSafepoints"]}}}
