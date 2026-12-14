@@ -9,37 +9,37 @@
 
   Then evaluate the forms in the comment below one by one."
   (:require
-   [clj-async-profiler.core :as prof]
-   [clojure-scope.dependency-graph :as graph]))
+   [clj-async-profiler.core :as async-profiler]
+   [clojure-scope.dependency-graph :as dependency-graph]))
 
 (comment
 
   ;; Open the profiler web UI at http://localhost:8080. The generated
   ;; flamegraphs are also listed there.
-  (prof/serve-ui 8080)
+  (async-profiler/serve-ui 8080)
 
   ;; Use a shorter sampling interval than the default 1 ms. This gives enough
   ;; samples for a short panning test.
-  (prof/set-default-profiling-options {:interval 200000})
+  (async-profiler/set-default-profiling-options {:interval 200000})
 
   ;; Start the clojure-scope spring view application.
-  (graph/start)
+  (dependency-graph/start)
 
   ;; Profile CPU time. Pan the graph for 10-20 seconds after this form, then
-  ;; evaluate the prof/stop form below.
-  (prof/start {:event :cpu})
+  ;; evaluate the async-profiler/stop form below.
+  (async-profiler/start {:event :cpu})
 
   ;; If the slowness is in waiting or locking rather than CPU work, use the
   ;; wall clock event instead.
-  #_(prof/start {:event :wall})
+  #_(async-profiler/start {:event :wall})
 
   ;; Stop the profile and generate a flamegraph. The form returns the path to
   ;; the generated HTML file.
-  (prof/stop {:title "pan with filters panel"})
+  (async-profiler/stop {:title "pan with filters panel"})
 
   ;; List the events that this platform supports.
-  #_(prof/list-event-types)
+  #_(async-profiler/list-event-types)
 
   ;; Profile a fixed duration. This is useful for automated experiments, but
   ;; not for manual panning because the form blocks for the whole duration.
-  #_(prof/profile-for 10 {:title "ten second profile"}))
+  #_(async-profiler/profile-for 10 {:title "ten second profile"}))
