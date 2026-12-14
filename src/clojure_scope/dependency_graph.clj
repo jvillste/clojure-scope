@@ -4489,12 +4489,16 @@
          (cond
            (= :mouse-wheel-rotated event-type)
            (do
-             (set-group-spacing! state-atom
-                                 (+ (or (:group-spacing @state-atom) 1.0)
-                                    (* group-spacing-wheel-step
-                                       (or (:precise-wheel-rotation event)
-                                           (:wheel-rotation event)
-                                           0))))
+             (let [rotation (or (:precise-wheel-rotation event)
+                                (:wheel-rotation event)
+                                0)
+                   adjustment (* group-spacing-wheel-step
+                                 (if (:horizontal? event)
+                                   (- (double rotation))
+                                   (double rotation)))]
+               (set-group-spacing! state-atom
+                                   (+ (or (:group-spacing @state-atom) 1.0)
+                                      adjustment)))
              :stop)
 
            (and (= :mouse-pressed event-type)
@@ -4559,14 +4563,14 @@
       (is (< (Math/abs (- (:group-spacing @state-atom)
                           (+ 1.0 group-spacing-wheel-step)))
              1.0e-9)))
-    (testing "horizontal wheel rotates the slider too"
+    (testing "horizontal wheel rotates the slider in the opposite direction"
       (set-group-spacing! state-atom 1.0)
       (is (= :stop
              (handler press {:type :mouse-wheel-rotated
                              :horizontal? true
                              :precise-wheel-rotation -1.0})))
       (is (< (Math/abs (- (:group-spacing @state-atom)
-                          (- 1.0 group-spacing-wheel-step)))
+                          (+ 1.0 group-spacing-wheel-step)))
              1.0e-9)))))
 
 (defn- visualization-toggle-chip
