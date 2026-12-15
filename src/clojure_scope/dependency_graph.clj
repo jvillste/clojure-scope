@@ -2772,16 +2772,44 @@
     (is (= "example.a" (var-namespace-line {} var)))
     (is (nil? (var-namespace-line {:show-var-namespaces? false} var)))))
 
+(defn- label-values
+  "Returns the state-derived values that a label needs. They are passed to
+  the label node so that creating the node does not depend on the whole
+  state atom."
+  [state var var-tags tag-colors tag-var-counts]
+  {:name-line (var-name-line state var)
+   :namespace-line (var-namespace-line state var)
+   :tags var-tags
+   :tag-colors tag-colors
+   :tag-var-counts tag-var-counts
+   :show-tags? (visualization-flag state :show-var-tags?)})
+
+(deftest test-label-values
+  (let [var ["example.a" "x"]
+        values (label-values {:var-metadata {var {:defining-form "defn"}}
+                              :show-var-counts? false
+                              :show-var-namespaces? true
+                              :show-var-tags? false}
+                             var
+                             [{:id 1 :label "tag"}]
+                             {1 [0.1 0.2 0.3]}
+                             {1 2})]
+    (is (= "defn x" (:name-line values)))
+    (is (= "example.a" (:namespace-line values)))
+    (is (= [{:id 1 :label "tag"}] (:tags values)))
+    (is (= {1 [0.1 0.2 0.3]} (:tag-colors values)))
+    (is (= {1 2} (:tag-var-counts values)))
+    (is (false? (:show-tags? values)))))
+
 (defn- label-content
-  "Builds the scene graph of a var label: the defining form, the var name and
-  its counts, the visibility and namespace and the tags of the var."
-  ([state-atom var color var-tags tag-colors]
-   (label-content state-atom var color var-tags tag-colors
+  "Builds the scene graph of a var label from the values computed for it."
+  ([state-atom var color label-values]
+   (label-content state-atom var color label-values
                   label-mouse-event-handler))
-  ([state-atom var color var-tags tag-colors event-handler]
-   (let [state @state-atom
-         tag-var-counts (tag/tag-var-counts (:tag-associations state))
-         mouse-event-handler (fn [node event]
+  ([state-atom var color
+    {:keys [name-line namespace-line tags tag-colors tag-var-counts show-tags?]}
+    event-handler]
+   (let [mouse-event-handler (fn [node event]
                                (event-handler state-atom var node event))
          label-text (fn [string font]
                       (assoc (chip/lazy-static-text string color font)
@@ -2789,13 +2817,13 @@
                              :can-gain-focus? true))]
      (assoc (layouts/with-margins 10 0 0 10
               (layouts/vertically-2 {}
-                                    (label-text (var-name-line state var)
+                                    (label-text name-line
                                                 (spring-graph-font))
-                                    (when-let [namespace-line (var-namespace-line state var)]
+                                    (when namespace-line
                                       (label-text namespace-line
                                                   (small-spring-graph-font)))
-                                    (when (and (visualization-flag state :show-var-tags?)
-                                               (seq var-tags))
+                                    (when (and show-tags?
+                                               (seq tags))
                                       (apply layouts/flow
                                              (map (fn [tag-definition]
                                                     [tag/create-graph-chip
@@ -2804,18 +2832,18 @@
                                                      (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
                                                      (small-spring-graph-font)
                                                      tag-var-counts])
-                                                  var-tags)))))
+                                                  tags)))))
             :local-id var))))
 
 (deftest test-label-text-does-not-wrap
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
                                           :version 0})
+        var ["example.namespace" (apply str (repeat 300 "x"))]
         label-node (label-content state-atom
-                                  ["example.namespace" (apply str (repeat 300 "x"))]
+                                  var
                                   [1.0 1.0 1.0]
-                                  []
-                                  {})
+                                  (label-values @state-atom var [] {} {}))
         text-nodes (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                            (tree-seq coll? seq label-node))]
     (is (= 2 (count text-nodes)))
@@ -2834,41 +2862,72 @@
   (let [var ["example.a" "x"]
         tag-definition {:id 1 :label "layout"}
         label-node-for (fn [show-var-tags?]
-                         (label-content
-                          (dependable-atom/atom
-                           {:show-var-tags? show-var-tags?
-                            :tag-associations {var #{1}}
-                            :version 0})
-                          var
-                          [1.0 1.0 1.0]
-                          [tag-definition]
-                          {1 [0.5 0.5 0.5]}))]
+                         (let [state {:show-var-tags? show-var-tags?
+                                      :tag-associations {var #{1}}
+                                      :version 0}]
+                           (label-content
+                            (dependable-atom/atom state)
+                            var
+                            [1.0 1.0 1.0]
+                            (label-values state
+                                          var
+                                          [tag-definition]
+                                          {1 [0.5 0.5 0.5]}
+                                          {1 1}))))]
     (is (= 1 (tag-graph-chip-count (label-node-for true))))
     (is (= 0 (tag-graph-chip-count (label-node-for false))))))
 
 (defn- create-label-node
-  ([state-atom var color]
-   (create-label-node state-atom var color [] {} #{} label-mouse-event-handler))
-  ([state-atom var color tags tag-colors tag-ids]
-   (create-label-node state-atom var color tags tag-colors tag-ids
+  ([state-atom var color label-values]
+   (create-label-node state-atom var color label-values
                       label-mouse-event-handler))
-  ([state-atom var color tags tag-colors tag-ids event-handler]
+  ([state-atom var color label-values event-handler]
    [async-renderer/async-renderer
     (label-content state-atom
                    var
                    color
-                   (tags-of-var tags tag-ids)
-                   tag-colors
+                   label-values
                    event-handler)]))
 
 (deftest test-label-node-renders-through-the-async-renderer-component
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
                                           :version 0})
-        label-node (create-label-node state-atom [:example :label] [1.0 1.0 1.0])]
+        label-node (create-label-node state-atom
+                                      [:example :label]
+                                      [1.0 1.0 1.0]
+                                      (label-values @state-atom
+                                                    [:example :label]
+                                                    []
+                                                    {}
+                                                    {}))]
     (is (= async-renderer/async-renderer (first label-node)))
     (is (= [:example :label]
            (:local-id (second label-node))))))
+
+(deftest test-label-view-call-is-reused-when-unrelated-state-changes
+  (with-bindings (application/create-event-handling-state)
+    (let [var ["example.a" "x"]
+          state-atom (dependable-atom/atom {:vars [var]
+                                            :tags []
+                                            :tag-associations {}
+                                            :namespace-colors {}
+                                            :selected-index nil
+                                            :selected-var nil
+                                            :show-var-tags? true
+                                            :version 0})
+          compile-label (fn []
+                          (let [state @state-atom]
+                            (view-compiler/compile-view-calls
+                             [create-label-node
+                              state-atom
+                              var
+                              [1.0 1.0 1.0]
+                              (label-values state var [] {} {})])))
+          first-label (compile-label)]
+      (is (identical? first-label (compile-label)))
+      (swap! state-atom assoc :scale 2.0)
+      (is (identical? first-label (compile-label))))))
 
 (deftest test-background-click-clears-only-the-selected-var
   (let [state-atom (dependable-atom/atom
@@ -2891,7 +2950,14 @@
                                           :selected-var nil
                                           :vars [[:example :label]]
                                           :version 0})
-        label-node (label-content state-atom [:example :label] [1.0 1.0 1.0] [] {})
+        label-node (label-content state-atom
+                                  [:example :label]
+                                  [1.0 1.0 1.0]
+                                  (label-values @state-atom
+                                                [:example :label]
+                                                []
+                                                {}
+                                                {}))
         text-node (first (filter #(= :flow-gl.gui.visuals/text-area (:type %))
                                  (tree-seq coll? seq label-node)))]
     (is (fn? (:mouse-event-handler text-node)))
@@ -3194,6 +3260,7 @@
                                     (filter visible-nodes)
                                     sort)
             tag-colors-by-id (tag/tag-colors tags)
+            tag-var-counts (tag/tag-var-counts tag-associations)
             all-placements (mapv (fn [node-index]
                                    (let [[x y] (graph-point-to-content
                                                 translate-x
@@ -3231,14 +3298,18 @@
                                         ;; when other labels appear or
                                         ;; disappear, so that the rendered
                                         ;; label image can be reused.
-                                        {:local-id (nth vars node-index)
-                                         :node [create-label-node
-                                                state-atom
-                                                (nth vars node-index)
-                                                (node-label-color state node-index)
-                                                tags
-                                                tag-colors-by-id
-                                                (get tag-associations (nth vars node-index) #{})]})
+                                        (let [var (nth vars node-index)]
+                                          {:local-id var
+                                           :node [create-label-node
+                                                  state-atom
+                                                  var
+                                                  (node-label-color state node-index)
+                                                  (label-values state
+                                                                var
+                                                                (tags-of-var tags
+                                                                             (get tag-associations var #{}))
+                                                                tag-colors-by-id
+                                                                tag-var-counts)]}))
                                       label-entries)
             group-label-children (mapv (fn [[group-key _ label-text]]
                                          {:local-id [:group-label group-key]
@@ -4129,7 +4200,10 @@
   [state-atom var index]
   (let [state @state-atom
         selected? (= index (:selected-index (var-search state)))
-        tags (:tags state)]
+        tags (:tags state)
+        tag-associations (:tag-associations state)
+        tag-colors (tag/tag-colors tags)
+        tag-var-counts (tag/tag-var-counts tag-associations)]
     {:local-id [:search-suggestion var]
      :mouse-event-handler (fn [_node event]
                             (search-suggestion-mouse-event-handler state-atom
@@ -4143,9 +4217,12 @@
                                 (get (:namespace-colors state)
                                      (var-namespace var)
                                      [1.0 1.0 1.0]))
-                              tags
-                              (tag/tag-colors tags)
-                              (get (:tag-associations state) var #{})
+                              (label-values state
+                                            var
+                                            (tags-of-var tags
+                                                         (get tag-associations var #{}))
+                                            tag-colors
+                                            tag-var-counts)
                               search-suggestion-mouse-event-handler)}))
 
 (deftest test-search-suggestion-adds-the-var-to-the-cart
@@ -4885,7 +4962,8 @@
                 selected-label-color
                 (get (:namespace-colors state)
                      (var-namespace var)
-                     [1.0 1.0 1.0]))]
+                     [1.0 1.0 1.0]))
+        tag-var-counts (tag/tag-var-counts tag-associations)]
     {:local-id [:cart-entry var]
      ;; The whole row can be clicked, not only the text of the label.
      :mouse-event-handler (fn [_node event]
@@ -4893,9 +4971,12 @@
      :node (create-label-node state-atom
                               var
                               color
-                              tags
-                              tag-colors
-                              (get tag-associations var #{})
+                              (label-values state
+                                            var
+                                            (tags-of-var tags
+                                                         (get tag-associations var #{}))
+                                            tag-colors
+                                            tag-var-counts)
                               cart-label-mouse-event-handler)}))
 
 (deftest test-cart-entry-activates-the-var
