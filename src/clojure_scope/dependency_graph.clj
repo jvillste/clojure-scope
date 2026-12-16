@@ -439,7 +439,7 @@
       event)
 
     (and (= :key-pressed (:type event))
-         (= :c (:key event))
+         (= :f (:key event))
          (not= :descent (:phase event))
          (not (:is-auto-repeat event))
          (not (:handled? event))
@@ -542,42 +542,42 @@
     (is (= #{1 2} (chip-selection/tag-ids @state-atom :group-layout)))
     (is (= #{"example.a"} (chip-selection/namespaces @state-atom :filters)))))
 
-(deftest test-c-key-toggles-the-panel
+(deftest test-f-key-toggles-the-panel
   (let [state-atom (dependable-atom/atom {:filter-panel-hidden? false
                                           :version 0})
-        c-key {:type :key-pressed
-               :key :c
+        f-key {:type :key-pressed
+               :key :f
                :phase :ascent}]
     (is (= :stop-propagation
-           (spring-view-keyboard-event-handler state-atom nil c-key)))
+           (spring-view-keyboard-event-handler state-atom nil f-key)))
     (is (true? (:filter-panel-hidden? @state-atom)))
     (is (= :stop-propagation
-           (spring-view-keyboard-event-handler state-atom nil c-key)))
+           (spring-view-keyboard-event-handler state-atom nil f-key)))
     (is (false? (:filter-panel-hidden? @state-atom)))))
 
-(deftest test-c-key-does-not-toggle-the-panel-during-the-descent
+(deftest test-f-key-does-not-toggle-the-panel-during-the-descent
   (let [state-atom (dependable-atom/atom {:filter-panel-hidden? false
                                           :version 0})]
     (is (= {:type :key-pressed
-            :key :c
+            :key :f
             :phase :descent}
            (spring-view-keyboard-event-handler state-atom
                                                nil
                                                {:type :key-pressed
-                                                :key :c
+                                                :key :f
                                                 :phase :descent})))
     (is (false? (:filter-panel-hidden? @state-atom)))))
 
-(deftest test-c-key-with-a-command-key-does-not-toggle-the-panel
+(deftest test-f-key-with-a-command-key-does-not-toggle-the-panel
   (let [state-atom (dependable-atom/atom {:filter-panel-hidden? false
                                           :version 0})]
     (is (= {:type :key-pressed
-            :key :c
+            :key :f
             :meta? true}
            (spring-view-keyboard-event-handler state-atom
                                                nil
                                                {:type :key-pressed
-                                                :key :c
+                                                :key :f
                                                 :meta? true})))
     (is (false? (:filter-panel-hidden? @state-atom)))))
 
@@ -3597,7 +3597,7 @@
   (chip/node (if hidden? open-local-id close-local-id)
              panel-toggle-button-color
              false
-             (chip/text (if hidden? "open" "close") chip/text-color font)
+             (chip/text (if hidden? "open (f)" "close (f)") chip/text-color font)
              (fn [_node event]
                (if (= :mouse-clicked (:type event))
                  (do
@@ -3757,6 +3757,16 @@
     (is (true? (filter-panel-hidden? @state-atom)))
     ((:mouse-event-handler button) button click-event)
     (is (false? (filter-panel-hidden? @state-atom)))))
+
+(deftest test-filter-panel-toggle-button-shows-the-shortcut
+  (let [state-atom (dependable-atom/atom {:filter-panel-hidden? false
+                                          :version 0})
+        button-strings (fn []
+                         (let [button (filter-panel-toggle-button state-atom (visuals/default-font))]
+                           (set (filter string? (tree-seq coll? seq button)))))]
+    (is (contains? (button-strings) "close (f)"))
+    (swap! state-atom assoc :filter-panel-hidden? true)
+    (is (contains? (button-strings) "open (f)"))))
 
 (defn- bottom-aligned
   [child]
