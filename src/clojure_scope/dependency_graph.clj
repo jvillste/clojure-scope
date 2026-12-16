@@ -416,19 +416,60 @@
 (declare clear-var-selection! apply-group-layout!
          current-group-layout-signature drag-event-handler
          cart-tab-content toggle-filter-panel! tabbed-panel
-         toggle-visualization-option! visualization-flag)
+         toggle-visualization-option! visualization-flag
+         spring-view-keyboard-event-handler)
+
+(def ^:private keyboard-shortcuts
+  "The keyboard shortcuts of the graph view. The handlers and the button labels
+  both read the key from this map, so changing a key here changes both."
+  {:clear-selection :escape
+   :relayout :space
+   :toggle-panel :f
+   :toggle-var-labels :d
+   :increase-font-size :minus
+   :decrease-font-size :slash
+   :meta-modifier :meta})
+
+(defn- shortcut-key
+  [action]
+  (get keyboard-shortcuts action))
+
+(defn- shortcut-pressed?
+  [event action]
+  (and (= :key-pressed (:type event))
+       (= (shortcut-key action) (:key event))))
+
+(defn- shortcut-label
+  "Returns the button label with the shortcut key appended in parentheses."
+  [label action]
+  (str label " (" (name (shortcut-key action)) ")"))
+
+(deftest test-shortcut-label-follows-keyboard-shortcuts
+  (is (= "close (f)" (shortcut-label "close" :toggle-panel)))
+  (is (= "open (f)" (shortcut-label "open" :toggle-panel)))
+  (is (= "var labels (d)" (shortcut-label "var labels" :toggle-var-labels)))
+  (with-redefs [keyboard-shortcuts (assoc keyboard-shortcuts :toggle-panel :p)]
+    (is (= "close (p)" (shortcut-label "close" :toggle-panel)))
+    (let [state-atom (dependable-atom/atom {:filter-panel-hidden? false
+                                            :version 0})]
+      (is (= :stop-propagation
+             (spring-view-keyboard-event-handler
+              state-atom
+              nil
+              {:type :key-pressed
+               :key :p
+               :phase :ascent})))
+      (is (true? (:filter-panel-hidden? @state-atom))))))
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
   (cond
-    (and (= :key-pressed (:type event))
-         (= :escape (:key event))
+    (and (shortcut-pressed? event :clear-selection)
          (not= :descent (:phase event)))
     (do
       (clear-var-selection! state-atom)
       :stop-propagation)
 
-    (and (= :key-pressed (:type event))
-         (= :space (:key event))
+    (and (shortcut-pressed? event :relayout)
          (not (:is-auto-repeat event))
          (not (:handled? event)))
     (do
@@ -438,8 +479,7 @@
                            true)
       event)
 
-    (and (= :key-pressed (:type event))
-         (= :f (:key event))
+    (and (shortcut-pressed? event :toggle-panel)
          (not= :descent (:phase event))
          (not (:is-auto-repeat event))
          (not (:handled? event))
@@ -450,8 +490,7 @@
       (toggle-filter-panel! state-atom)
       :stop-propagation)
 
-    (and (= :key-pressed (:type event))
-         (= :d (:key event))
+    (and (shortcut-pressed? event :toggle-var-labels)
          (not= :descent (:phase event))
          (not (:is-auto-repeat event))
          (not (:handled? event))
@@ -462,28 +501,25 @@
       (toggle-visualization-option! state-atom :show-var-labels?)
       :stop-propagation)
 
-    (and (= :key-pressed (:type event))
-         (or (:meta? event) (:control? event))
-         (contains? #{:minus} (:key event)))
+    (and (or (:meta? event) (:control? event))
+         (shortcut-pressed? event :increase-font-size))
     (do
       (change-font-size! state-atom font-size-step)
       :stop-propagation)
 
-    (and (= :key-pressed (:type event))
-         (or (:meta? event) (:control? event))
-         (contains? #{:slash} (:key event)))
+    (and (or (:meta? event) (:control? event))
+         (shortcut-pressed? event :decrease-font-size))
     (do
       (change-font-size! state-atom (- font-size-step))
       :stop-propagation)
 
-    (and (= :key-pressed (:type event))
-         (= :meta (:key event)))
+    (shortcut-pressed? event :meta-modifier)
     (do
       (swap! state-atom assoc :meta-down? true)
       event)
 
     (and (= :key-released (:type event))
-         (= :meta (:key event)))
+         (= (shortcut-key :meta-modifier) (:key event)))
     (do
       (swap! state-atom assoc :meta-down? false)
       event)
@@ -3597,7 +3633,9 @@
   (chip/node (if hidden? open-local-id close-local-id)
              panel-toggle-button-color
              false
-             (chip/text (if hidden? "open (f)" "close (f)") chip/text-color font)
+             (chip/text (shortcut-label (if hidden? "open" "close") :toggle-panel)
+                        chip/text-color
+                        font)
              (fn [_node event]
                (if (= :mouse-clicked (:type event))
                  (do
@@ -4822,7 +4860,7 @@
      {}
      (layouts/flow
       [visualization-toggle-chip state-atom :show-var-labels?
-       "var labels (d)" font]
+       (shortcut-label "var labels" :toggle-var-labels) font]
       [visualization-toggle-chip state-atom :show-var-namespaces?
        "var namespaces" font]
       [visualization-toggle-chip state-atom :show-var-counts?
