@@ -1290,6 +1290,25 @@
              (filtered-var-indices
               (chip-selection/with-disabled-visibilities base :filters #{"private"})))))))
 
+(deftest test-tests-are-hidden-by-default-on-the-filter-tab
+  (let [base {:vars [["example.a" "x"] ["example.a" "test-x"]]
+              :var-metadata {["example.a" "x"] {:defining-form "defn"
+                                                :visibility "public"}
+                             ["example.a" "test-x"] {:defining-form "deftest"
+                                                     :visibility "public"}}}]
+    (testing "deftest vars are hidden without a filter selection"
+      (is (= #{0} (filtered-var-indices base))))
+    (testing "tests can be shown by selecting deftest"
+      (is (= #{1}
+             (filtered-var-indices
+              (chip-selection/with-selected-defining-forms
+                base :filters #{"deftest"})))))
+    (testing "tests can be shown by removing the default disabled form"
+      (is (= #{0 1}
+             (filtered-var-indices
+              (chip-selection/with-disabled-defining-forms
+                base :filters #{})))))))
+
 (defn- visible-node-indices
   "Returns the indices of the nodes that are visible. A node is visible when it
   belongs to a group selected on the group layout tab and passes the filter tab
@@ -5759,11 +5778,11 @@
   [tagging-view analysis])
 
 (defn spring-view-demo []
-  ;; (reset! state/file-name "temp/mappa-state.edn")
-  ;; (analyze! "/Users/jukka/src/mappa/src")
+  (reset! state/file-name "temp/mappa-state.edn")
+  (analyze! "../mappa/src")
 
-  (reset! state/file-name "temp/clojure-scope-state.edn")
-  (analyze! "src")
+  ;; (reset! state/file-name "temp/clojure-scope-state.edn")
+  ;; (analyze! "src")
   [spring-view (:dependency-graph analysis #_core-analysis)])
 
 #_(application/def-start tagging-view-demo)

@@ -17,11 +17,21 @@
    :disabled-defining-forms #{}
    :disabled-visibilities #{}})
 
+(def ^:private default-selections-by-tab
+  "The filter tab hides tests by default by disabling the defining form that
+  defines them."
+  {:filters {:disabled-defining-forms #{"deftest"}}})
+
+(defn- default-selection-for-tab
+  [tab]
+  (merge default-selection
+         (get default-selections-by-tab tab)))
+
 (defn selection
   "Returns the chip selection of the tab. The disabled sets are used only by
   the filter tab."
   [state tab]
-  (merge default-selection
+  (merge (default-selection-for-tab tab)
          (get-in state [:chip-selections tab])))
 
 (defn tag-ids
@@ -68,7 +78,8 @@
   [state tab update-function]
   (update-in state [:chip-selections tab]
              (fn [selection]
-               (update-function (merge default-selection selection)))))
+               (update-function (merge (default-selection-for-tab tab)
+                                       selection)))))
 
 (defn with-selected-tag-ids
   "Sets the selected tag ids of the tab. A selected tag is not disabled."
@@ -161,9 +172,10 @@
                                     set/difference disabled-visibilities))))))
 
 (defn clear
-  "Clears all chip selections of the tab, including the disabled chips."
+  "Clears all chip selections of the tab, including the disabled chips, and
+  restores the tab's default selection."
   [state tab]
-  (assoc-in state [:chip-selections tab] default-selection))
+  (assoc-in state [:chip-selections tab] (default-selection-for-tab tab)))
 
 (deftest test-selection-is-empty-by-default
   (testing "an unknown tab has an empty selection"
@@ -172,6 +184,22 @@
            (namespaces {} :group-layout)
            (disabled-tag-ids {} :filters)
            (disabled-namespaces {} :filters)))))
+
+(deftest test-tests-are-hidden-by-default-on-the-filter-tab
+  (is (= #{"deftest"} (disabled-defining-forms {} :filters)))
+  (is (= #{} (disabled-defining-forms {} :group-layout)))
+  (testing "updating another filter keeps tests hidden"
+    (let [state (with-selected-defining-forms {} :filters #{"defn"})]
+      (is (= #{"deftest"} (disabled-defining-forms state :filters)))))
+  (testing "clearing the filter tab restores tests hidden by default"
+    (let [state (-> {}
+                    (with-disabled-defining-forms :filters #{"deftest" "defn"})
+                    (clear :filters))]
+      (is (= #{"deftest"} (disabled-defining-forms state :filters)))))
+  (testing "selecting deftest enables tests"
+    (let [state (with-selected-defining-forms {} :filters #{"deftest"})]
+      (is (= #{"deftest"} (defining-forms state :filters)))
+      (is (= #{} (disabled-defining-forms state :filters))))))
 
 (deftest test-with-selected-tag-ids
   (let [state (with-selected-tag-ids {} :filters #{1 2})]
