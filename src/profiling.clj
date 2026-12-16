@@ -107,9 +107,8 @@
          (.setDaemon true))))))
 
 (defn- with-thread-config
-  "Runs function with a compile cache sharded into thread-count atoms and a
-  parallelism config of thread-count worker threads, so each configuration is
-  an isolated, fair run."
+  "Runs function with an isolated compile cache and a parallelism config of
+  thread-count worker threads, so each configuration is an isolated, fair run."
   [thread-count parallel-implementation function]
   (let [pool (case parallel-implementation
                :chunked (ForkJoinPool. (max 1 (long thread-count)))
@@ -117,9 +116,9 @@
     (with-bindings (merge (application/create-event-handling-state)
                           (cache/state-bindings))
       (binding [view-compiler/compile-node-cache-atom
-                (hierarchical-identity-cache/create-sharded-cache-atom
-                 (max 1 (long thread-count))
-                 "profile-compile")
+                (hierarchical-identity-cache/create-cache-atom
+                 "profile-compile"
+                 {:track-usage? false})
                 parallel/maximum-parallel-depth 1
                 parallel/*parallel-map-impl*
                 (case parallel-implementation
