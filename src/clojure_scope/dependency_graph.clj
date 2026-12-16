@@ -26,6 +26,7 @@
    [fungl.color :as color]
    [fungl.component.text-area :as text-area]
    [fungl.dependable-atom :as dependable-atom]
+   [fungl.derivation :as derivation]
    [fungl.layout :as layout]
    [fungl.layout.placing :as placing]
    [fungl.layouts :as layouts]
@@ -663,22 +664,21 @@
                   (:handling-phase event))
                (= :on-target
                   (:handling-phase event))))
-      (let [{:keys [scale node-count canvas-width canvas-height
+      (let [{:keys [node-count canvas-width canvas-height
                     scroll-state-atom] :as state} @state-atom
             positions (current-position-array state)
             scroll @scroll-state-atom
+            scale (or (:scale scroll) 1.0)
             zoom-multiplier (wheel-zoom-multiplier event)
             [new-scale new-scroll-x new-scroll-y]
             (anchored-zoom scale zoom-multiplier (:x event) (:y event)
                            (:x scroll) (:y scroll)
                            canvas-width canvas-height positions node-count)]
-        (swap! scroll-state-atom assoc :x new-scroll-x :y new-scroll-y)
-        ;; Bump the version even when the zoom is already clamped, so the view
-        ;; is rebuilt instead of leaving a stale frame on screen.
-        (swap! state-atom (fn [state]
-                            (-> state
-                                (assoc :scale new-scale)
-                                (update :version inc))))
+        ;; The scale lives in the scroll-state-atom, so zooming re-renders the
+        ;; graph image and the label layer through their derivations and layout
+        ;; instead of recompiling the views that only deref the state-atom.
+        (swap! scroll-state-atom assoc :x new-scroll-x :y new-scroll-y
+               :scale new-scale)
         :stop)
 
       :else
@@ -698,11 +698,22 @@
   "The zoom level above which the node labels are shown."
   10.0)
 
+(defn- labels-visible-at-scale?
+  "True when the varlabels are shown at the given scale."
+  [scale]
+  (> (double (or scale 1.0)) (double label-zoom-threshold)))
+
+(deftest test-labels-visible-at-scale
+  (is (true? (labels-visible-at-scale? (* 2.0 label-zoom-threshold))))
+  (is (true? (labels-visible-at-scale? (+ label-zoom-threshold 0.01))))
+  (is (false? (labels-visible-at-scale? label-zoom-threshold)))
+  (is (false? (labels-visible-at-scale? 0.5))))
+
 (defn- labelled-node-indices
   "Returns the node indices that show a label. The labels are shown when the
   zoom is over label-zoom-threshold."
   [node-count zoom]
-  (if (> (double zoom) (double label-zoom-threshold))
+  (if (labels-visible-at-scale? zoom)
     (set (range node-count))
     #{}))
 
@@ -742,6 +753,14 @@
   #{:tags})
 (def ^:private cart-node-color (Color. 255 255 255))
 (def ^:private cart-label-color [1.0 1.0 1.0])
+
+(defn- state-scale
+  "Returns the zoom scale. It lives in the scroll-state-atom; fall back to the
+  state for callers (tests) that keep it there."
+  [state]
+  (or (some-> (:scroll-state-atom state) deref :scale)
+      (:scale state)
+      1.0))
 
 (defn- element-count
   [node-count]
@@ -2012,7 +2031,7 @@
                                  (:canvas-height state)
                                  (interleaved-positions positions)
                                  (count node-indices)
-                                 (:scale state))]
+                                 (state-scale state))]
     {:positions-array positions-array
      :content-width content-width
      :content-height content-height}))
@@ -2052,10 +2071,13 @@
                 (or (not= signature (:group-layout-signature state))
                     (not= group-spacing (:applied-group-spacing state))))
        (when-let [scroll-state-atom (:scroll-state-atom state)]
+         ;; Preserve the zoom scale when the scroll is recentered for the new
+         ;; layout.
          (reset! scroll-state-atom
-                 (centered-scroll (:canvas-width state)
-                                  (:canvas-height state)
-                                  content-width content-height))))
+                 (assoc (centered-scroll (:canvas-width state)
+                                         (:canvas-height state)
+                                         content-width content-height)
+                        :scale (state-scale state)))))
      (if animate?
        (start-layout-transition! state-atom positions-array)
        (swap! state-atom
@@ -2160,7 +2182,7 @@
           local-y (- (double (:local-y event)) (double (or (:y scroll) 0)))
           {:keys [scale translate-x translate-y]}
           (graph-content-transform (:canvas-width state) (:canvas-height state)
-                                   positions (:node-count state) (:scale state))
+                                   positions (:node-count state) (state-scale state))
           hit-radius 10.0]
       (some (fn [node-index]
               (let [x (+ (double translate-x)
@@ -2191,7 +2213,7 @@
   (let [positions (current-position-array state)
         {:keys [scale translate-x translate-y]}
         (graph-content-transform (:canvas-width state) (:canvas-height state)
-                                 positions (:node-count state) (:scale state))]
+                                 positions (:node-count state) (state-scale state))]
     (filterv (fn [node-index]
                (let [x (+ (double translate-x)
                           (* (double (aget positions (int (* 2 node-index)))) scale))
@@ -2389,6 +2411,8 @@
       :stop)
     event))
 
+(declare visible-content-rect)
+
 (defn- draw-graph!
   [state-atom ^floats positions visible-node-indices visible-edges
    ^Graphics2D graphics width height _version zoom]
@@ -2402,14 +2426,33 @@
             head-path (Path2D$Double.)
             node-shape (Ellipse2D$Double.)
             screen-x (fn [x] (+ (double translate-x) (* (double x) (double scale))))
-            screen-y (fn [y] (- (double translate-y) (* (double y) (double scale))))]
+            screen-y (fn [y] (- (double translate-y) (* (double y) (double scale))))
+            ;; Cull the drawing to the visible part of the content so that
+            ;; marlin is not handed paths and shapes that are off screen. The
+            ;; draw coordinates are content coordinates; the visible content
+            ;; rect comes from the scroll-state-atom.
+            visible-rect (visible-content-rect @(:scroll-state-atom state)
+                                               canvas-width canvas-height)
+            left (double (:x visible-rect))
+            top (double (:y visible-rect))
+            right (+ left (double (:width visible-rect)))
+            bottom (+ top (double (:height visible-rect)))
+            on-screen? (fn [x y]
+                         (and (<= left x right)
+                              (<= top y bottom)))
+            edge-off-screen? (fn [x1 y1 x2 y2]
+                               (or (and (< x1 left) (< x2 left))
+                                   (and (> x1 right) (> x2 right))
+                                   (and (< y1 top) (< y2 top))
+                                   (and (> y1 bottom) (> y2 bottom))))]
 
         (doseq [[from-index to-index] visible-edges]
-          (draw-arrow! line-path head-path
-                       (screen-x (aget positions (int (* 2 from-index))))
-                       (screen-y (aget positions (int (inc (* 2 from-index)))))
-                       (screen-x (aget positions (int (* 2 to-index))))
-                       (screen-y (aget positions (int (inc (* 2 to-index)))))))
+          (let [x1 (screen-x (aget positions (int (* 2 from-index))))
+                y1 (screen-y (aget positions (int (inc (* 2 from-index)))))
+                x2 (screen-x (aget positions (int (* 2 to-index))))
+                y2 (screen-y (aget positions (int (inc (* 2 to-index)))))]
+            (when-not (edge-off-screen? x1 y1 x2 y2)
+              (draw-arrow! line-path head-path x1 y1 x2 y2))))
         (let [old-clip (.getClip graphics)]
           (try
             (.clipRect graphics 0 0 (int width) (int height))
@@ -2424,24 +2467,27 @@
               (doseq [node-index visible-node-indices]
                 (let [x (screen-x (aget positions (int (* 2 node-index))))
                       y (screen-y (aget positions (int (inc (* 2 node-index)))))]
-                  (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
-                  (.fill graphics node-shape)))
+                  (when (on-screen? x y)
+                    (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
+                    (.fill graphics node-shape))))
               (.setColor graphics cart-node-color)
               (doseq [node-index (cart-node-indices state)]
                 (when (and (contains? visible-node-indices node-index)
                            (< (long node-index) (long node-count)))
                   (let [x (screen-x (aget positions (int (* 2 node-index))))
                         y (screen-y (aget positions (int (inc (* 2 node-index)))))]
-                    (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
-                    (.fill graphics node-shape))))
+                    (when (on-screen? x y)
+                      (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
+                      (.fill graphics node-shape)))))
               (when (and selected-index
                          (contains? visible-node-indices selected-index)
                          (< (long selected-index) (long node-count)))
                 (let [x (screen-x (aget positions (int (* 2 selected-index))))
                       y (screen-y (aget positions (int (inc (* 2 selected-index)))))]
-                  (.setColor graphics selected-node-color)
-                  (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
-                  (.fill graphics node-shape)))
+                  (when (on-screen? x y)
+                    (.setColor graphics selected-node-color)
+                    (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
+                    (.fill graphics node-shape))))
               (when (and dragging? drag-start drag-current)
                 (let [[start-x start-y] drag-start
                       [current-x current-y] drag-current]
@@ -2454,7 +2500,7 @@
             (finally
               (.setClip graphics old-clip))))))))
 
-(declare create-label-node)
+(declare create-label-node visible-content-rect)
 
 (defn- start-simulation!
   [layout state-atom node-distance total-iterations chunk-size settle-threshold]
@@ -2998,16 +3044,89 @@
   (is (= [45 30]
          (label-placement {:width 20 :height 10 :centered? true} [55 35]))))
 
+(declare graph-point-to-content)
+
+(defn- label-layer-content-transform
+  "Returns the content transform of the graph at the given scale: the content
+  size and the translation from content coordinates to screen coordinates.
+  The canvas size and the scale come from the scroll-state-atom; the node's
+  own canvas size is used as a fallback for tests."
+  [scroll-state-atom positions node-count [fallback-width fallback-height]]
+  (let [{:keys [canvas-width canvas-height scale]} @scroll-state-atom]
+    (graph-content-transform (or canvas-width fallback-width)
+                             (or canvas-height fallback-height)
+                             positions
+                             node-count
+                             (or scale 1.0))))
+
+(defn- label-layer-placements
+  "Returns the content coordinates of every child placement, in child order.
+  Node labels are placed from their graph position and group labels from their
+  stored graph-space center. The scale and the translation are read from the
+  scroll-state-atom here, in the layout pass, so that the label content does
+  not depend on the zoom or the scroll offset."
+  [{:keys [scroll-state-atom positions-array node-count children placements] :as node}]
+  (cond
+    (and scroll-state-atom positions-array)
+    (let [{:keys [scale translate-x translate-y]} (label-layer-content-transform
+                                                   scroll-state-atom positions-array node-count
+                                                   [(:canvas-width node) (:canvas-height node)])
+          to-content (fn [graph-point]
+                       (let [[x y] (graph-point-to-content
+                                    translate-x translate-y scale graph-point)]
+                         [(Math/round (+ x 6.0))
+                          (Math/round (- y 10.0))]))]
+      (mapv (fn [child]
+              (if-some [node-index (:placements-index child)]
+                (to-content [(aget ^floats positions-array (int (* 2 node-index)))
+                             (aget ^floats positions-array (int (inc (* 2 node-index))))])
+                (to-content (:center child))))
+            children))
+
+    ;; explicit placements (tests and precomputed layouts)
+    placements
+    placements
+
+    :else
+    (mapv (constantly [0 0]) children)))
+
+(defn- label-layer-get-size
+  "The size of the label layer, which is the size of the graph content at the
+  current scale. Computed here instead of in graph-content so that graph-content
+  does not depend on the scale."
+  [{:keys [scroll-state-atom positions-array node-count canvas-width canvas-height width height]}
+   _available-width
+   _available-height]
+  (if (and scroll-state-atom positions-array)
+    (let [{content-width :width content-height :height} (label-layer-content-transform
+                                                         scroll-state-atom positions-array node-count
+                                                         [(or canvas-width width)
+                                                          (or canvas-height height)])]
+      {:width content-width
+       :height content-height})
+    {:width (or canvas-width width 1.0)
+     :height (or canvas-height height 1.0)}))
+
 (defn- label-layer-make-layout
   "Places the labels and drops the ones that are outside the visible area, so
-  that labels that are not on the screen are not rendered."
-  [{:keys [visible-rect] :as node}]
-  (let [placements (mapv label-placement
+  that labels that are not on the screen are not rendered. The placements and
+  the visible rect are derived from the scroll-state-atom here, in the layout
+  pass, so that the label content does not depend on the zoom or the scroll
+  offset and is reused across pans."
+  [{:keys [scroll-state-atom canvas-width canvas-height visible-rect placements*] :as node}]
+  (let [visible-rect (or visible-rect
+                         (when scroll-state-atom
+                           (visible-content-rect @scroll-state-atom
+                                                 (double (or canvas-width 0))
+                                                 (double (or canvas-height 0)))))
+        placements (mapv label-placement
                          (:children node)
-                         (:placements node))
+                         (label-layer-placements node))
         placed-children (placing/place-children (:children node)
                                                 placements)]
-    (assoc node :children
+    (assoc node
+           :placements placements
+           :children
            (if visible-rect
              (filterv (fn [child]
                         (scene-graph/rectangle-intersection visible-rect child))
@@ -3182,78 +3301,81 @@
                                   60.0 60.0 1.0))))))
 
 (defn- graph-view-node
+  "The graph canvas node. Its size is the size of the graph content at the
+  current scale, computed by get-size from the scroll-state-atom, like the label
+  layer does. The draw function reads the scale from the scroll-state-atom when
+  it draws, so graph-content does not depend on the scale at all."
   [state-atom ^floats positions visible-node-indices visible-edges
-   width height version scale]
+   version scroll-state-atom node-count canvas-width canvas-height]
   {:type :dependency-graph
-   :width width
-   :height height
-   :draw-function (fn [^Graphics2D graphics node-width node-height node-version node-scale]
+   :draw-function (fn [^Graphics2D graphics node-width node-height node-version]
                     (draw-graph! state-atom positions visible-node-indices visible-edges
-                                 graphics node-width node-height node-version node-scale))
-   :image-function-parameter-keys [:width :height :version :scale]
+                                 graphics node-width node-height node-version
+                                 (or (:scale @scroll-state-atom) 1.0)))
+   :get-size (fn [_node _available-width _available-height]
+               (let [{content-width :width content-height :height}
+                     (label-layer-content-transform scroll-state-atom positions node-count
+                                                    [canvas-width canvas-height])]
+                 {:width content-width
+                  :height content-height}))
+   :image-function-parameter-keys [:width :height :version]
    :version version
-   :scale scale
    :can-gain-focus? true
    :mouse-event-handler (fn [node event]
                           (graph-mouse-event-handler state-atom visible-node-indices node event))})
 
 (defn- graph-content
   [state-atom]
-  (let [{:keys [settled? positions-array node-count version scale
+  ;; Debug counter used when profiling graph-content calls. Guarded because the
+  ;; development tools state binding is not present in headless tests.
+  (when (bound? #'fungl.development-tools-state/state-atom)
+    (fungl.development-tools-state/swap-application-loop-log!
+     (fn [log]
+       (update log :graph-content-called (fnil inc 0)))))
+  (let [{:keys [settled? positions-array node-count version
+                labels-should-be-visible?
                 canvas-width canvas-height selected-index
                 vars edges tags tag-associations] :as state} @state-atom
+        ;; graph-content depends only on the label visibility derivation, not on
+        ;; the scale. Tests build the state directly, so fall back to the state
+        ;; scale when the derivation is absent.
+        labels-visible? (boolean (if labels-should-be-visible?
+                                   (deref labels-should-be-visible?)
+                                   (labels-visible-at-scale? (state-scale state))))
         visible-nodes (visible-node-indices state)
         shown-edges (visible-edges edges visible-nodes)
-        ^floats positions (current-position-array state)
-        {content-width :width
-         content-height :height
-         label-scale :scale
-         translate-x :translate-x
-         translate-y :translate-y}
-        (graph-content-transform canvas-width canvas-height
-                                 positions node-count scale)]
+        ^floats positions (current-position-array state)]
     (if (and settled? positions-array)
-      (let [label-node-indices (->> (when (visualization-flag state :show-var-labels?)
-                                      (labelled-node-indices node-count scale))
+      (let [label-node-indices (->> (when (and labels-visible?
+                                               (visualization-flag state :show-var-labels?))
+                                      (set (range node-count)))
                                     (filter visible-nodes)
                                     sort)
             tag-colors-by-id (tag/tag-colors tags)
             tag-var-counts (tag/tag-var-counts tag-associations)
-            all-placements (mapv (fn [node-index]
-                                   (let [[x y] (graph-point-to-content
-                                                translate-x
-                                                translate-y
-                                                label-scale
-                                                [(aget positions (int (* 2 node-index)))
-                                                 (aget positions (int (inc (* 2 node-index))))])]
-                                     [(Math/round (+ x 6.0))
-                                      (Math/round (- y 10.0))]))
-                                 label-node-indices)
-            visible-rect (visible-content-rect @(:scroll-state-atom state)
-                                               canvas-width
-                                               canvas-height)
-            ;; Every label stays a child of the label layer so that it stays in
-            ;; the compile cache and is reused across pans and zooms. The labels
-            ;; outside the viewport are culled in the layout pass
-            ;; (label-layer-make-layout), which drops them from the final scene
-            ;; but only after they have been measured.
-            label-entries (mapv vector label-node-indices all-placements)
             ;; The node labels are hidden when the graph is zoomed out. The
             ;; group labels are shown instead, at the middle point of every
             ;; group. The monolithic layout has no group to label.
-            group-entries (when (and (empty? label-node-indices)
-                                     (not= [:monolithic]
-                                           (current-group-layout-signature state)))
-                            (group-label-entries state
-                                                 (groups-for-state state)
-                                                 (sort visible-nodes)
-                                                 positions
-                                                 translate-x
-                                                 translate-y
-                                                 label-scale))
-            placements (into (mapv second label-entries)
-                             (map second group-entries))
-            node-label-children (mapv (fn [[node-index _]]
+            ;; The group labels are placed at the middle point of every group in
+            ;; graph coordinates; label-layer-make-layout transforms them to
+            ;; content coordinates with the current scale.
+            group-center-by-key (when (and (empty? label-node-indices)
+                                           (not= [:monolithic]
+                                                 (current-group-layout-signature state)))
+                                  (into {}
+                                        (group-center-entries (groups-for-state state)
+                                                              (sort visible-nodes)
+                                                              positions)))
+            group-labels (when (seq group-center-by-key)
+                           (keep (fn [[group-key center]]
+                                   (when-let [label-text (group-label-text state group-key)]
+                                     [group-key label-text center]))
+                                 group-center-by-key))
+            ;; The children are unplaced. label-layer-make-layout computes their
+            ;; content positions, the content size and the culling from the
+            ;; scroll-state-atom, so the label content does not depend on the
+            ;; zoom or the scroll offset.
+            node-label-children (mapv (fn [node-index]
                                         ;; The local id keeps the id and the
                                         ;; compilation path of the label stable
                                         ;; when other labels appear or
@@ -3261,6 +3383,7 @@
                                         ;; label image can be reused.
                                         (let [var (nth vars node-index)]
                                           {:local-id var
+                                           :placements-index node-index
                                            :node [create-label-node
                                                   state-atom
                                                   var
@@ -3271,33 +3394,41 @@
                                                                              (get tag-associations var #{}))
                                                                 tag-colors-by-id
                                                                 tag-var-counts)]}))
-                                      label-entries)
-            group-label-children (mapv (fn [[group-key _ label-text]]
+                                      label-node-indices)
+            group-label-children (mapv (fn [[group-key label-text center]]
                                          {:local-id [:group-label group-key]
                                           :centered? true
+                                          :center center
                                           :node (group-label-node
                                                  label-text
                                                  (group-label-color state
                                                                     tag-colors-by-id
                                                                     group-key))})
-                                       group-entries)
+                                       group-labels)
             children (into node-label-children group-label-children)
             label-layer {:type :label-layer
-                         :width content-width
-                         :height content-height
                          :children children
-                         :placements placements
-                         :visible-rect visible-rect
+                         :label-node-indices label-node-indices
+                         :positions-array positions
+                         :node-count node-count
+                         :scroll-state-atom (:scroll-state-atom state)
+                         :canvas-width canvas-width
+                         :canvas-height canvas-height
+                         :get-size label-layer-get-size
                          :available-area-for-children (fn [label-layer _available-width _available-height]
                                                         (repeat (count (:children label-layer))
                                                                 {:available-width 10000
                                                                  :available-height 10000}))
                          :make-layout label-layer-make-layout}
             graph-node (graph-view-node state-atom positions visible-nodes shown-edges
-                                        content-width content-height version scale)]
+                                        version
+                                        (:scroll-state-atom state) node-count
+                                        canvas-width canvas-height)]
         (layouts/superimpose graph-node label-layer))
       (graph-view-node state-atom positions visible-nodes shown-edges
-                       content-width content-height version scale))))
+                       version
+                       (:scroll-state-atom state) node-count
+                       canvas-width canvas-height))))
 
 (defn- source-code-for-var
   [var]
@@ -5369,6 +5500,17 @@
           _ (copy-positions-to-array! (:positions layout) position-array node-count)
           initial-content (graph-content-transform initial-viewport-width initial-canvas-height
                                                    position-array node-count 1.0)
+          scroll-state-atom (dependable-atom/atom
+                             (assoc (centered-scroll initial-viewport-width initial-canvas-height
+                                                     (:width initial-content) (:height initial-content))
+                                    :scale 1.0))
+          ;; The label visibility derivation is stored in the state-atom and
+          ;; reads the scale from the scroll-state-atom, so graph-content only
+          ;; depends on whether the labels should be visible, not on the scale.
+          labels-visible-derivation (derivation/derive
+                                     "labels-should-be-visible-based-on-scale"
+                                     (fn []
+                                       (labels-visible-at-scale? (:scale @scroll-state-atom))))
           state-atom (dependable-atom/atom
                       (merge {:front-segments front-segments
                               :front-index 0
@@ -5380,7 +5522,6 @@
                               :namespace-colors (namespace-colors vars)
                               :edges edges
                               :node-count node-count
-                              :scale 1.0
                               :meta-down? false
                               :selected-index nil
                               :selected-var nil
@@ -5397,9 +5538,8 @@
                               :group-layout-signature nil
                               :simulation-token (Object.)
                               :filter-panel-hidden? false
-                              :scroll-state-atom (dependable-atom/atom
-                                                  (centered-scroll initial-viewport-width initial-canvas-height
-                                                                   (:width initial-content) (:height initial-content)))
+                              :scroll-state-atom scroll-state-atom
+                              :labels-should-be-visible? labels-visible-derivation
                               :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                               :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                               :last-window-width initial-viewport-width
