@@ -433,7 +433,9 @@
          (not (:handled? event)))
     (do
       (apply-group-layout! state-atom
-                           (current-group-layout-signature @state-atom))
+                           (current-group-layout-signature @state-atom)
+                           false
+                           true)
       event)
 
     (and (= :key-pressed (:type event))
@@ -624,6 +626,46 @@
                                          :key :space})
     (is (= [:monolithic] (:group-layout-signature @state-atom)))
     (is (= 4 (count (:positions-array @state-atom))))))
+
+(deftest test-space-regenerates-and-replaces-the-cached-layout
+  (let [state-atom (dependable-atom/atom
+                    {:vars [["example.a" "x"] ["example.b" "y"]]
+                     :edges [[0 1]]
+                     :tags []
+                     :tag-associations {}
+                     :node-distance 10
+                     :canvas-width 1000
+                     :canvas-height 1000
+                     :scale 1.0
+                     :position-lock (Object.)
+                     :simulation-token (Object.)
+                     :version 0})
+        generated-layouts (atom [[[0.0 0.0] [10.0 0.0]]
+                                 [[0.0 0.0] [0.0 10.0]]])
+        generation-count (atom 0)]
+    (with-redefs [group-layout/group-layout-positions
+                  (fn [& _]
+                    (let [generation @generation-count]
+                      (swap! generation-count inc)
+                      (nth @generated-layouts generation)))]
+      (spring-view-keyboard-event-handler state-atom nil
+                                          {:type :key-pressed
+                                           :key :space})
+      (is (= 1 @generation-count))
+      (let [first-positions (vec (:positions-array @state-atom))]
+        (spring-view-keyboard-event-handler state-atom nil
+                                            {:type :key-pressed
+                                             :key :space})
+        (is (= 2 @generation-count))
+        (is (not= first-positions (vec (:positions-array @state-atom))))
+        (testing "the new layout is kept in the cache"
+          (with-redefs [group-layout/group-layout-positions
+                        (fn [& _]
+                          (throw (ex-info "should use the regenerated cached layout" {})))]
+            (apply-group-layout! state-atom
+                                 (current-group-layout-signature @state-atom))
+            (is (= (vec (:positions-array @state-atom))
+                   (vec (:positions-array @state-atom))))))))))
 
 (declare anchored-zoom zoom-factor current-position-array)
 
@@ -1806,15 +1848,21 @@
 (defn- cached-group-layout-positions
   "Returns the layout of the given nodes in their groups. The layout is
   generated only once for each set of groups, so that laying out the same
-  groups again gives the same layout."
-  [cache-key node-count edges groups node-distance]
-  (or (get @group-layout-cache-atom cache-key)
-      (let [positions (group-layout/group-layout-positions node-count
-                                                           edges
-                                                           groups
-                                                           node-distance)]
-        (swap! group-layout-cache-atom assoc cache-key positions)
-        positions)))
+  groups again gives the same layout. When regenerate? is true, a new spring
+  layout is generated from a random starting position and the cached layout is
+  replaced with it."
+  ([cache-key node-count edges groups node-distance]
+   (cached-group-layout-positions cache-key node-count edges groups node-distance false))
+  ([cache-key node-count edges groups node-distance regenerate?]
+   (let [cached-positions (when-not regenerate?
+                            (get @group-layout-cache-atom cache-key))]
+     (or cached-positions
+         (let [positions (group-layout/group-layout-positions node-count
+                                                              edges
+                                                              groups
+                                                              node-distance)]
+           (swap! group-layout-cache-atom assoc cache-key positions)
+           positions)))))
 
 (deftest test-cached-group-layout-positions
   (let [cache-key [:cached-group-layout-test]
@@ -1841,7 +1889,24 @@
                                                           node-count
                                                           edges
                                                           groups
-                                                          node-distance)))))))
+                                                          node-distance)))))
+    (testing "regenerating replaces the cached layout"
+      (let [generated-positions [[1.0 2.0] [3.0 4.0] [5.0 6.0]]]
+        (with-redefs [group-layout/group-layout-positions
+                      (fn [& _] generated-positions)]
+          (is (identical? generated-positions
+                          (cached-group-layout-positions cache-key
+                                                         node-count
+                                                         edges
+                                                         groups
+                                                         node-distance
+                                                         true)))
+          (is (identical? generated-positions
+                          (cached-group-layout-positions cache-key
+                                                         node-count
+                                                         edges
+                                                         groups
+                                                         node-distance))))))))
 
 (def ^:private layout-transition-stiffness 0.18)
 (def ^:private layout-transition-damping 0.72)
@@ -1998,43 +2063,48 @@
 
 (defn- group-layout-target
   "Returns the positions and the size of the content for the selected groups
-  with the current group spacing."
-  [state signature]
-  (let [node-count (count (:vars state))
-        node-indices (group-layout-node-indices state)
-        groups (groups-for-state state)
-        node-groups (mapv groups node-indices)
-        positions (cached-group-layout-positions
-                   [signature
-                    (:node-distance state)
-                    node-indices
+  with the current group spacing. When regenerate? is true, the layout is
+  generated again from a random starting position and replaces the cached
+  layout."
+  ([state signature]
+   (group-layout-target state signature false))
+  ([state signature regenerate?]
+   (let [node-count (count (:vars state))
+         node-indices (group-layout-node-indices state)
+         groups (groups-for-state state)
+         node-groups (mapv groups node-indices)
+         positions (cached-group-layout-positions
+                    [signature
+                     (:node-distance state)
+                     node-indices
+                     node-groups
+                     (hash (:edges state))]
+                    (count node-indices)
+                    (local-edges (:edges state) node-indices)
                     node-groups
-                    (hash (:edges state))]
-                   (count node-indices)
-                   (local-edges (:edges state) node-indices)
-                   node-groups
-                   (:node-distance state))
-        positions (group-layout/scale-group-distances positions
-                                                      node-groups
-                                                      (or (:group-spacing state) 1.0))
-        [centroid-x centroid-y] (positions-centroid positions)
-        positions-by-node-index (zipmap node-indices positions)
-        positions-array (float-array
-                         (mapcat (fn [node-index]
-                                   (let [[x y] (get positions-by-node-index
-                                                    node-index
-                                                    [centroid-x centroid-y])]
-                                     [x y]))
-                                 (range node-count)))
-        {content-width :width content-height :height}
-        (graph-content-transform (:canvas-width state)
-                                 (:canvas-height state)
-                                 (interleaved-positions positions)
-                                 (count node-indices)
-                                 (state-scale state))]
-    {:positions-array positions-array
-     :content-width content-width
-     :content-height content-height}))
+                    (:node-distance state)
+                    regenerate?)
+         positions (group-layout/scale-group-distances positions
+                                                       node-groups
+                                                       (or (:group-spacing state) 1.0))
+         [centroid-x centroid-y] (positions-centroid positions)
+         positions-by-node-index (zipmap node-indices positions)
+         positions-array (float-array
+                          (mapcat (fn [node-index]
+                                    (let [[x y] (get positions-by-node-index
+                                                     node-index
+                                                     [centroid-x centroid-y])]
+                                      [x y]))
+                                  (range node-count)))
+         {content-width :width content-height :height}
+         (graph-content-transform (:canvas-width state)
+                                  (:canvas-height state)
+                                  (interleaved-positions positions)
+                                  (count node-indices)
+                                  (state-scale state))]
+     {:positions-array positions-array
+      :content-width content-width
+      :content-height content-height})))
 
 (deftest test-group-layout-target-scales-the-group-spacing
   (let [state {:vars [["example.a" "x"] ["example.a" "y"] ["example.b" "z"] ["example.b" "w"]]
@@ -2059,13 +2129,17 @@
   group, which produces the regular monolithic layout. The layout of a set of
   groups is generated only once and reused after that. When animate? is true,
   the layout is reached with a background simulation that starts from the
-  currently displayed layout."
+  currently displayed layout. When regenerate? is true, the spring layout is
+  generated again from a random starting position and replaces the cached
+  layout."
   ([state-atom signature]
-   (apply-group-layout! state-atom signature false))
+   (apply-group-layout! state-atom signature false false))
   ([state-atom signature animate?]
+   (apply-group-layout! state-atom signature animate? false))
+  ([state-atom signature animate? regenerate?]
    (let [state @state-atom
          {:keys [positions-array content-width content-height]}
-         (group-layout-target state signature)
+         (group-layout-target state signature regenerate?)
          group-spacing (or (:group-spacing state) 1.0)]
      (when (and (not animate?)
                 (or (not= signature (:group-layout-signature state))
