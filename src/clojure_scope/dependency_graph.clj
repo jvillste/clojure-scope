@@ -2981,48 +2981,6 @@
   (is (= {:x 0 :y 0 :width 1000 :height 500}
          (visible-content-rect {} 1000 500))))
 
-(defn- label-culling-rect
-  "Returns the area where a label can still be visible in the viewport. A label
-  is placed at its top left corner and extends to the right and down, so the
-  area is expanded to the left and up by one viewport."
-  [visible-rect]
-  {:x (- (:x visible-rect) (:width visible-rect))
-   :y (- (:y visible-rect) (:height visible-rect))
-   :width (* 3 (:width visible-rect))
-   :height (* 3 (:height visible-rect))})
-
-(deftest test-label-culling-rect
-  (is (= {:x -1000 :y -500 :width 3000 :height 1500}
-         (label-culling-rect {:x 0 :y 0 :width 1000 :height 500}))))
-
-(defn- placement-in-rect?
-  [placement rectangle]
-  (let [[x y] placement]
-    (and (<= (:x rectangle) x (+ (:x rectangle) (:width rectangle)))
-         (<= (:y rectangle) y (+ (:y rectangle) (:height rectangle))))))
-
-(deftest test-placement-in-rect?
-  (let [rectangle {:x 0 :y 0 :width 10 :height 10}]
-    (is (placement-in-rect? [0 0] rectangle))
-    (is (placement-in-rect? [10 10] rectangle))
-    (is (not (placement-in-rect? [11 5] rectangle)))
-    (is (not (placement-in-rect? [-1 5] rectangle)))))
-
-(defn- visible-label-entries
-  "Returns the [node-index placement] pairs of the labels that can be visible in
-  the culling rectangle. Labels outside it are not compiled at all, which keeps
-  panning cheap even when the graph has many labels."
-  [label-node-indices placements culling-rect]
-  (filterv (fn [[_ placement]]
-             (placement-in-rect? placement culling-rect))
-           (map vector label-node-indices placements)))
-
-(deftest test-visible-label-entries
-  (is (= [[0 [10 10]] [2 [20 20]]]
-         (visible-label-entries [0 1 2]
-                                [[10 10] [500 500] [20 20]]
-                                {:x 0 :y 0 :width 100 :height 100}))))
-
 (defn- label-placement
   "Returns the top left corner of a label. A centered label is placed so that
   its middle point is at the given placement."
@@ -3274,9 +3232,12 @@
             visible-rect (visible-content-rect @(:scroll-state-atom state)
                                                canvas-width
                                                canvas-height)
-            label-entries (visible-label-entries label-node-indices
-                                                 all-placements
-                                                 (label-culling-rect visible-rect))
+            ;; Every label stays a child of the label layer so that it stays in
+            ;; the compile cache and is reused across pans and zooms. The labels
+            ;; outside the viewport are culled in the layout pass
+            ;; (label-layer-make-layout), which drops them from the final scene
+            ;; but only after they have been measured.
+            label-entries (mapv vector label-node-indices all-placements)
             ;; The node labels are hidden when the graph is zoomed out. The
             ;; group labels are shown instead, at the middle point of every
             ;; group. The monolithic layout has no group to label.
