@@ -26,7 +26,6 @@
    [fungl.color :as color]
    [fungl.component.text-area :as text-area]
    [fungl.dependable-atom :as dependable-atom]
-   [fungl.derivation :as derivation]
    [fungl.layout :as layout]
    [fungl.layout.placing :as placing]
    [fungl.layouts :as layouts]
@@ -416,7 +415,8 @@
 
 (declare clear-var-selection! apply-group-layout!
          current-group-layout-signature drag-event-handler
-         cart-tab-content toggle-filter-panel! tabbed-panel)
+         cart-tab-content toggle-filter-panel! tabbed-panel
+         toggle-visualization-option! visualization-flag)
 
 (defn spring-view-keyboard-event-handler [state-atom _node event]
   (cond
@@ -448,6 +448,18 @@
          (not (:alt? event)))
     (do
       (toggle-filter-panel! state-atom)
+      :stop-propagation)
+
+    (and (= :key-pressed (:type event))
+         (= :d (:key event))
+         (not= :descent (:phase event))
+         (not (:is-auto-repeat event))
+         (not (:handled? event))
+         (not (:meta? event))
+         (not (:control? event))
+         (not (:alt? event)))
+    (do
+      (toggle-visualization-option! state-atom :show-var-labels?)
       :stop-propagation)
 
     (and (= :key-pressed (:type event))
@@ -568,6 +580,19 @@
                                                 :key :c
                                                 :meta? true})))
     (is (false? (:filter-panel-hidden? @state-atom)))))
+
+(deftest test-d-key-toggles-the-var-labels
+  (let [state-atom (dependable-atom/atom {:version 0})
+        d-key {:type :key-pressed
+               :key :d
+               :phase :ascent}]
+    (is (false? (visualization-flag @state-atom :show-var-labels?)))
+    (is (= :stop-propagation
+           (spring-view-keyboard-event-handler state-atom nil d-key)))
+    (is (true? (visualization-flag @state-atom :show-var-labels?)))
+    (is (= :stop-propagation
+           (spring-view-keyboard-event-handler state-atom nil d-key)))
+    (is (false? (visualization-flag @state-atom :show-var-labels?)))))
 
 (deftest test-command-plus-and-minus-change-the-font-size
   (let [previous-font-size @font-size-atom
@@ -735,36 +760,6 @@
 (def ^:private zoom-factor 1.1)
 (def ^:private minimum-zoom 0.5)
 (def ^:private maximum-zoom 200.0)
-
-(def ^:private label-zoom-threshold
-  "The zoom level above which the node labels are shown."
-  10.0)
-
-(defn- labels-visible-at-scale?
-  "True when the varlabels are shown at the given scale."
-  [scale]
-  (> (double (or scale 1.0)) (double label-zoom-threshold)))
-
-(deftest test-labels-visible-at-scale
-  (is (true? (labels-visible-at-scale? (* 2.0 label-zoom-threshold))))
-  (is (true? (labels-visible-at-scale? (+ label-zoom-threshold 0.01))))
-  (is (false? (labels-visible-at-scale? label-zoom-threshold)))
-  (is (false? (labels-visible-at-scale? 0.5))))
-
-(defn- labelled-node-indices
-  "Returns the node indices that show a label. The labels are shown when the
-  zoom is over label-zoom-threshold."
-  [node-count zoom]
-  (if (labels-visible-at-scale? zoom)
-    (set (range node-count))
-    #{}))
-
-(deftest test-labelled-node-indices
-  (is (= #{0 1 2} (labelled-node-indices 3 (* 2.0 label-zoom-threshold))))
-  (is (= #{0 1 2} (labelled-node-indices 3 (+ label-zoom-threshold 0.01))))
-  (is (= #{} (labelled-node-indices 3 label-zoom-threshold)))
-  (is (= #{} (labelled-node-indices 3 0.5)))
-  (is (= #{} (labelled-node-indices 0 (* 2.0 label-zoom-threshold)))))
 
 (defn- current-viewport-size
   [fallback-width fallback-height]
@@ -2800,15 +2795,20 @@
            (tags-of-var tags #{1})))
     (is (= [] (tags-of-var tags #{})))))
 
+(def ^:private visualization-flag-defaults
+  {:show-var-labels? false})
+
 (defn- visualization-flag
-  "Returns the value of a visualization toggle. The toggles are on by default."
+  "Returns the value of a visualization toggle. The toggles are on by default,
+  except the var labels, which are hidden by default."
   [state key]
-  (not (false? (get state key true))))
+  (not (false? (get state key (get visualization-flag-defaults key true)))))
 
 (deftest test-visualization-flag
-  (is (true? (visualization-flag {} :show-var-labels?)))
+  (is (false? (visualization-flag {} :show-var-labels?)))
   (is (true? (visualization-flag {:show-var-labels? true} :show-var-labels?)))
-  (is (false? (visualization-flag {:show-var-labels? false} :show-var-labels?))))
+  (is (false? (visualization-flag {:show-var-labels? false} :show-var-labels?)))
+  (is (true? (visualization-flag {} :show-var-namespaces?))))
 
 (defn- toggle-visualization-option!
   [state-atom key]
@@ -2820,11 +2820,12 @@
 
 (deftest test-toggle-visualization-option
   (let [state-atom (dependable-atom/atom {:version 0})]
-    (toggle-visualization-option! state-atom :show-var-labels?)
     (is (false? (visualization-flag @state-atom :show-var-labels?)))
+    (toggle-visualization-option! state-atom :show-var-labels?)
+    (is (true? (visualization-flag @state-atom :show-var-labels?)))
     (is (= 1 (:version @state-atom)))
     (toggle-visualization-option! state-atom :show-var-labels?)
-    (is (true? (visualization-flag @state-atom :show-var-labels?)))))
+    (is (false? (visualization-flag @state-atom :show-var-labels?)))))
 
 (defn- var-counts-string
   "Returns the line count, the immediate dependency count and the immediate
@@ -3407,28 +3408,20 @@
      (fn [log]
        (update log :graph-content-called (fnil inc 0)))))
   (let [{:keys [settled? positions-array node-count version
-                labels-should-be-visible?
                 canvas-width canvas-height selected-index
                 vars edges tags tag-associations] :as state} @state-atom
-        ;; graph-content depends only on the label visibility derivation, not on
-        ;; the scale. Tests build the state directly, so fall back to the state
-        ;; scale when the derivation is absent.
-        labels-visible? (boolean (if labels-should-be-visible?
-                                   (deref labels-should-be-visible?)
-                                   (labels-visible-at-scale? (state-scale state))))
         visible-nodes (visible-node-indices state)
         shown-edges (visible-edges edges visible-nodes)
         ^floats positions (current-position-array state)]
     (if (and settled? positions-array)
-      (let [label-node-indices (->> (when (and labels-visible?
-                                               (visualization-flag state :show-var-labels?))
+      (let [label-node-indices (->> (when (visualization-flag state :show-var-labels?)
                                       (set (range node-count)))
                                     (filter visible-nodes)
                                     sort)
             tag-colors-by-id (tag/tag-colors tags)
             tag-var-counts (tag/tag-var-counts tag-associations)
-            ;; The node labels are hidden when the graph is zoomed out. The
-            ;; group labels are shown instead, at the middle point of every
+            ;; The node labels are hidden when the var labels toggle is off.
+            ;; The group labels are shown instead, at the middle point of every
             ;; group. The monolithic layout has no group to label.
             ;; The group labels are placed at the middle point of every group in
             ;; graph coordinates; label-layer-make-layout transforms them to
@@ -4805,12 +4798,12 @@
   (let [state-atom (dependable-atom/atom {:version 0})
         chip (visualization-toggle-chip state-atom
                                         :show-var-labels?
-                                        "var labels"
+                                        "var labels (d)"
                                         (visuals/default-font))]
     (is (= :stop ((:mouse-event-handler chip) chip {:type :mouse-clicked})))
-    (is (false? (visualization-flag @state-atom :show-var-labels?)))
+    (is (true? (visualization-flag @state-atom :show-var-labels?)))
     (is (= :stop ((:mouse-event-handler chip) chip {:type :mouse-clicked})))
-    (is (true? (visualization-flag @state-atom :show-var-labels?)))))
+    (is (false? (visualization-flag @state-atom :show-var-labels?)))))
 
 (defn- visualization-tab-content
   [state-atom font]
@@ -4819,7 +4812,7 @@
      {}
      (layouts/flow
       [visualization-toggle-chip state-atom :show-var-labels?
-       "var labels" font]
+       "var labels (d)" font]
       [visualization-toggle-chip state-atom :show-var-namespaces?
        "var namespaces" font]
       [visualization-toggle-chip state-atom :show-var-counts?
@@ -4833,6 +4826,12 @@
             [1.0 1.0 1.0]
             font)
       (group-spacing-slider state-atom)))))
+
+(deftest test-visualization-tab-shows-the-var-labels-shortcut
+  (let [state-atom (dependable-atom/atom {:version 0})
+        content (visualization-tab-content state-atom (visuals/default-font))]
+    (is (some #{"var labels (d)"}
+              (tree-seq coll? seq content)))))
 
 (defn- tab-content
   [state-atom font]
@@ -5579,13 +5578,6 @@
                              (assoc (centered-scroll initial-viewport-width initial-canvas-height
                                                      (:width initial-content) (:height initial-content))
                                     :scale 1.0))
-          ;; The label visibility derivation is stored in the state-atom and
-          ;; reads the scale from the scroll-state-atom, so graph-content only
-          ;; depends on whether the labels should be visible, not on the scale.
-          labels-visible-derivation (derivation/derive
-                                     "labels-should-be-visible-based-on-scale"
-                                     (fn []
-                                       (labels-visible-at-scale? (:scale @scroll-state-atom))))
           state-atom (dependable-atom/atom
                       (merge {:front-segments front-segments
                               :front-index 0
@@ -5614,7 +5606,6 @@
                               :simulation-token (Object.)
                               :filter-panel-hidden? false
                               :scroll-state-atom scroll-state-atom
-                              :labels-should-be-visible? labels-visible-derivation
                               :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                               :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                               :last-window-width initial-viewport-width
@@ -5626,7 +5617,7 @@
                               :layout layout
                               :node-distance graph-node-distance
                               :position-lock (Object.)
-                              :show-var-labels? true
+                              :show-var-labels? false
                               :show-var-namespaces? true
                               :show-var-counts? true
                               :show-var-tags? true
