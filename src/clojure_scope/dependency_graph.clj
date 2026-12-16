@@ -2773,21 +2773,21 @@
   (is (= "0/0/0" (var-counts-string {} ["example.a" "x"]))))
 
 (defn- var-name-line
-  "Returns the first line of a var label: the defining form, the var name and
+  "Returns the first line of a var label: the var name, the defining form and
   the counts of the var."
   [state var]
   (let [metadata (get (:var-metadata state) var)
         defining-form (:defining-form metadata)]
-    (str (when defining-form
-           (str defining-form " "))
-         (second var)
+    (str (second var)
+         (when defining-form
+           (str " " defining-form))
          (when (and metadata
                     (visualization-flag state :show-var-counts?))
            (str " " (var-counts-string state var))))))
 
 (deftest test-var-name-line
   (let [var ["example.a" "x"]]
-    (is (= "defn x 1/1/2"
+    (is (= "x defn 1/1/2"
            (var-name-line {:var-metadata {var {:defining-form "defn"
                                                :line-count 1}}
                            :dependencies-by-var {var [["example.a" "y"]]}
@@ -2795,7 +2795,7 @@
                                                     ["example.a" "w"]]}}
                           var)))
     (is (= "x" (var-name-line {} var)))
-    (is (= "defn x"
+    (is (= "x defn"
            (var-name-line {:var-metadata {var {:defining-form "defn"
                                                :line-count 4}}
                            :show-var-counts? false}
@@ -2840,7 +2840,7 @@
                              [{:id 1 :label "tag"}]
                              {1 [0.1 0.2 0.3]}
                              {1 2})]
-    (is (= "defn x" (:name-line values)))
+    (is (= "x defn" (:name-line values)))
     (is (= "example.a" (:namespace-line values)))
     (is (= [{:id 1 :label "tag"}] (:tags values)))
     (is (= {1 [0.1 0.2 0.3]} (:tag-colors values)))
@@ -5145,9 +5145,9 @@
 (defn- cart-tab-content
   "Returns the contents of the cart tab: the vars in the cart shown like the
   labels in the graph, with the name, the namespace and the tags, and the source
-  code of the active var at the right side of the var list. Clicking a var makes
-  it the active var. The show only cart button filters the graph to the vars in
-  the cart."
+  code of the active var at the right side of the var list. The vars are sorted
+  by namespace and then by var name. Clicking a var makes it the active var. The
+  show only cart button filters the graph to the vars in the cart."
   [state-atom font]
   (let [state @state-atom
         tags (:tags state)
@@ -5169,7 +5169,7 @@
           {}
           (map (fn [var]
                  [cart-entry state-atom var tags tag-colors tag-associations])
-               (:cart state)))))
+               (sort-by (juxt first second) (:cart state))))))
       (layouts/with-margins 0 0 0 10
         (layouts/with-maximum-size
           (- half-width 10)
@@ -5177,14 +5177,14 @@
           (source-code-content state-atom font)))))))
 
 (deftest test-cart-tab-lists-the-cart-vars
-  (let [cart-vars [["example.a" "x"] ["example.b" "y"]]
+  (let [cart-vars [["example.b" "b"] ["example.a" "z"] ["example.a" "a"]]
         content (cart-tab-content
                  (dependable-atom/atom {:vars cart-vars
                                         :cart cart-vars
                                         :selected-var (second cart-vars)
                                         :selected-index 1
                                         :tags [{:id 1 :label "one"}]
-                                        :tag-associations {["example.a" "x"] #{1}}
+                                        :tag-associations {["example.a" "z"] #{1}}
                                         :namespace-colors {"example.a" [1.0 0.0 0.0]
                                                            "example.b" [0.0 1.0 0.0]}
                                         :canvas-width 1000
@@ -5196,7 +5196,8 @@
                              (filter #(and (vector? %)
                                            (identical? cart-entry (first %))))
                              (mapv #(nth % 2)))]
-    (is (= cart-vars cart-entry-vars))))
+    (is (= [["example.a" "a"] ["example.a" "z"] ["example.b" "b"]]
+           cart-entry-vars))))
 
 (deftest test-cart-entries-show-the-full-var-label
   (with-bindings (application/create-event-handling-state)
