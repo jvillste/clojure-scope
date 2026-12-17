@@ -422,7 +422,7 @@
          filter-panel-height
          set-filter-panel-height! set-filter-panel-height-dragging!
          panel-height-at-event event-y-coordinate
-         group-bounding-boxes)
+         group-bounding-boxes source-code-for-var)
 
 (def ^:private keyboard-shortcuts
   "The keyboard shortcuts of the graph view. The handlers and the button labels
@@ -1392,10 +1392,47 @@
          (visible-edges [[0 1] [1 2] [2 3]] #{0 1})))
   (is (= [] (visible-edges [[0 1]] #{0}))))
 
-(defn- reset-source-scroll!
+(defn- cart-var-sort-key
+  [var]
+  (if (vector? var)
+    [(str (first var)) (str (second var))]
+    [(pr-str var)]))
+
+(defn- sorted-cart-vars
+  [cart]
+  (sort-by cart-var-sort-key cart))
+
+(defn- cart-list-content
+  "Returns the cart contents in the order they are shown in the cart."
   [state]
-  (when-let [scroll-state-atom (:source-scroll-state-atom state)]
+  (vec (sorted-cart-vars (:cart state))))
+
+(defn- source-code-content-key
+  "Returns the identity of the code that the source view displays."
+  [state]
+  (let [selected-var (:selected-var state)]
+    [selected-var (source-code-for-var selected-var)]))
+
+(defn- reset-scroll!
+  [scroll-state-atom]
+  (when scroll-state-atom
     (reset! scroll-state-atom {:x 0 :y 0})))
+
+(defn- reset-scrolls-for-content-changes!
+  [previous-state new-state]
+  (when (not= (cart-list-content previous-state)
+              (cart-list-content new-state))
+    (reset-scroll! (:cart-scroll-state-atom new-state)))
+  (when (not= (source-code-content-key previous-state)
+              (source-code-content-key new-state))
+    (reset-scroll! (:source-scroll-state-atom new-state))))
+
+(defn- swap-state-and-reset-scrolls!
+  [state-atom function]
+  (let [previous-state @state-atom
+        new-state (swap! state-atom function)]
+    (reset-scrolls-for-content-changes! previous-state new-state)
+    new-state))
 
 (defn- with-cart
   "Returns the state with the given cart and active var. The open tab is kept
@@ -1414,10 +1451,10 @@
   "Selects only the var. The source and tags tabs become available but the
   currently open tab is kept open."
   [state-atom var]
-  (swap! state-atom
-         (fn [state]
-           (with-cart state [var] var)))
-  (reset-source-scroll! @state-atom))
+  (swap-state-and-reset-scrolls!
+   state-atom
+   (fn [state]
+     (with-cart state [var] var))))
 
 (deftest test-select-var
   (let [state-atom (dependable-atom/atom {:vars [:a :b]
@@ -1438,19 +1475,19 @@
   var becomes the active var. When the active var is removed, the last var of
   the cart becomes active."
   [state-atom var]
-  (swap! state-atom
-         (fn [state]
-           (let [cart (:cart state [])
-                 in-cart? (boolean (some #{var} cart))
-                 cart (if in-cart?
-                        (vec (remove #{var} cart))
-                        (conj cart var))
-                 active-var (cond
-                              (not in-cart?) var
-                              (= var (:selected-var state)) (last cart)
-                              :else (:selected-var state))]
-             (with-cart state cart active-var))))
-  (reset-source-scroll! @state-atom))
+  (swap-state-and-reset-scrolls!
+   state-atom
+   (fn [state]
+     (let [cart (:cart state [])
+           in-cart? (boolean (some #{var} cart))
+           cart (if in-cart?
+                  (vec (remove #{var} cart))
+                  (conj cart var))
+           active-var (cond
+                        (not in-cart?) var
+                        (= var (:selected-var state)) (last cart)
+                        :else (:selected-var state))]
+       (with-cart state cart active-var)))))
 
 (deftest test-toggle-cart-var
   (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
@@ -1472,10 +1509,10 @@
   "Replaces the cart with the given vars. The last var becomes the active var."
   [state-atom vars]
   (let [cart (vec (distinct vars))]
-    (swap! state-atom
-           (fn [state]
-             (with-cart state cart (last cart))))
-    (reset-source-scroll! @state-atom)))
+    (swap-state-and-reset-scrolls!
+     state-atom
+     (fn [state]
+       (with-cart state cart (last cart))))))
 
 (deftest test-set-cart-vars
   (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
@@ -1495,12 +1532,12 @@
   "Adds the vars that are not in the cart yet. The given var becomes the active
   var."
   [state-atom vars active-var]
-  (swap! state-atom
-         (fn [state]
-           (let [cart (:cart state [])
-                 new-cart (into cart (remove (set cart) (distinct vars)))]
-             (with-cart state new-cart active-var))))
-  (reset-source-scroll! @state-atom))
+  (swap-state-and-reset-scrolls!
+   state-atom
+   (fn [state]
+     (let [cart (:cart state [])
+           new-cart (into cart (remove (set cart) (distinct vars)))]
+       (with-cart state new-cart active-var)))))
 
 (deftest test-add-cart-vars
   (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
@@ -1668,20 +1705,20 @@
   "Adds the vars that are not in the cart and removes the ones that are. The
   last added var becomes the active var."
   [state-atom vars]
-  (swap! state-atom
-         (fn [state]
-           (let [boxed (vec (distinct vars))
-                 boxed-set (set boxed)
-                 cart (:cart state [])
-                 remaining (vec (remove boxed-set cart))
-                 added (vec (remove (set cart) boxed))
-                 cart (into remaining added)
-                 active-var (cond
-                              (seq added) (last added)
-                              (some #{(:selected-var state)} cart) (:selected-var state)
-                              :else (last cart))]
-             (with-cart state cart active-var))))
-  (reset-source-scroll! @state-atom))
+  (swap-state-and-reset-scrolls!
+   state-atom
+   (fn [state]
+     (let [boxed (vec (distinct vars))
+           boxed-set (set boxed)
+           cart (:cart state [])
+           remaining (vec (remove boxed-set cart))
+           added (vec (remove (set cart) boxed))
+           cart (into remaining added)
+           active-var (cond
+                        (seq added) (last added)
+                        (some #{(:selected-var state)} cart) (:selected-var state)
+                        :else (last cart))]
+       (with-cart state cart active-var)))))
 
 (deftest test-toggle-cart-vars
   (let [state-atom (dependable-atom/atom {:vars [:a :b :c :d]
@@ -1699,13 +1736,13 @@
   "Makes the var the active var of the cart."
   [state-atom var]
   (when (some #{var} (:cart @state-atom))
-    (swap! state-atom
-           (fn [state]
-             (-> state
-                 (assoc :selected-var var
-                        :selected-index (var-index state var))
-                 (update :version inc))))
-    (reset-source-scroll! @state-atom)))
+    (swap-state-and-reset-scrolls!
+     state-atom
+     (fn [state]
+       (-> state
+           (assoc :selected-var var
+                  :selected-index (var-index state var))
+           (update :version inc))))))
 
 (deftest test-activate-cart-var
   (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
@@ -1720,28 +1757,70 @@
       (activate-cart-var! state-atom :c)
       (is (= :a (:selected-var @state-atom))))))
 
+(deftest test-scroll-resets-when-displayed-content-changes
+  (let [var-x ["example.a" "x"]
+        var-y ["example.a" "y"]
+        state-atom-for
+        (fn []
+          (dependable-atom/atom
+           {:vars [var-x var-y]
+            :cart [var-x var-y]
+            :selected-var var-x
+            :selected-index 0
+            :cart-scroll-state-atom (dependable-atom/atom {:x 10 :y -20})
+            :source-scroll-state-atom (dependable-atom/atom {:x 15 :y -30})
+            :version 0}))
+        scrolls (fn [state-atom]
+                  {:cart @(:cart-scroll-state-atom @state-atom)
+                   :source @(:source-scroll-state-atom @state-atom)})]
+    (testing "changing the active var resets the source code scroll"
+      (let [state-atom (state-atom-for)]
+        (activate-cart-var! state-atom var-y)
+        (is (= {:cart {:x 10 :y -20}
+                :source {:x 0 :y 0}}
+               (scrolls state-atom)))))
+    (testing "changing the cart resets the cart list scroll"
+      (let [state-atom (state-atom-for)]
+        (toggle-cart-var! state-atom var-y)
+        (is (= {:cart {:x 0 :y 0}
+                :source {:x 15 :y -30}}
+               (scrolls state-atom)))))
+    (testing "selecting the same single var keeps both scroll positions"
+      (let [state-atom (dependable-atom/atom
+                        {:vars [var-x]
+                         :cart [var-x]
+                         :selected-var var-x
+                         :selected-index 0
+                         :cart-scroll-state-atom (dependable-atom/atom {:x 10 :y -20})
+                         :source-scroll-state-atom (dependable-atom/atom {:x 15 :y -30})
+                         :version 0})]
+        (select-var! state-atom var-x)
+        (is (= {:cart {:x 10 :y -20}
+                :source {:x 15 :y -30}}
+               (scrolls state-atom)))))))
+
 (defn- clear-var-selection!
   "Clears the cart and the selected var. The chip selections are not affected."
   [state-atom]
-  (swap! state-atom
-         (fn [state]
-           (if (or (:selected-index state)
-                   (:selected-var state)
-                   (seq (:cart state)))
-             (-> state
-                 (assoc :cart []
-                        :selected-index nil
-                        :selected-var nil
-                        :drag-start nil
-                        :drag-current nil
-                        :dragging? false
-                        :active-tab (if (contains? selected-var-tab-ids
-                                                   (:active-tab state))
-                                      :group-layout
-                                      (:active-tab state)))
-                 (update :version inc))
-             state)))
-  (reset-source-scroll! @state-atom))
+  (swap-state-and-reset-scrolls!
+   state-atom
+   (fn [state]
+     (if (or (:selected-index state)
+             (:selected-var state)
+             (seq (:cart state)))
+       (-> state
+           (assoc :cart []
+                  :selected-index nil
+                  :selected-var nil
+                  :drag-start nil
+                  :drag-current nil
+                  :dragging? false
+                  :active-tab (if (contains? selected-var-tab-ids
+                                             (:active-tab state))
+                                :group-layout
+                                (:active-tab state)))
+           (update :version inc))
+       state))))
 
 (deftest test-clear-var-selection
   (let [state-atom (dependable-atom/atom {:vars [:a :b]
@@ -5953,7 +6032,7 @@
   [cart]
   (string/join "\n"
                (map var-label
-                    (sort-by (juxt first second) cart))))
+                    (sorted-cart-vars cart))))
 
 (deftest test-cart-var-names-text
   (is (= "example.a/x\nexample.b/y"
@@ -6067,7 +6146,7 @@
          {}
          (map (fn [var]
                 [cart-entry state-atom var tags tag-colors tag-associations])
-              (sort-by (juxt first second) (:cart state))))))
+              (sorted-cart-vars (:cart state))))))
       (source-code-content state-atom font)))))
 
 (deftest test-cart-scroll-views-reach-the-bottom-when-the-panel-is-narrow
