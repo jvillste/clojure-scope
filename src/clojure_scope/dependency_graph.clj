@@ -4,6 +4,7 @@
    [clojure-scope.call-tree :as call-tree]
    [clojure-scope.chip :as chip]
    [clojure-scope.chip-selection :as chip-selection]
+   [clojure-scope.clipboard :as clipboard]
    [clojure-scope.clodin-spring-layout :as clodin-spring-layout]
    [clojure-scope.core :as clojure-scope]
    [clojure-scope.group-layout :as group-layout]
@@ -5944,6 +5945,52 @@
     (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
     (is (false? (:show-only-cart? @state-atom)))))
 
+(def ^:private copy-var-names-button-color [0.3 0.45 0.6])
+
+(defn- cart-var-names-text
+  "Returns the fully qualified names of the cart vars separated by linefeeds
+  in the order they are shown in the cart."
+  [cart]
+  (string/join "\n"
+               (map var-label
+                    (sort-by (juxt first second) cart))))
+
+(deftest test-cart-var-names-text
+  (is (= "example.a/x\nexample.b/y"
+         (cart-var-names-text [["example.b" "y"] ["example.a" "x"]])))
+  (is (= "" (cart-var-names-text []))))
+
+(defn- copy-var-names-button
+  [state-atom font]
+  (chip/node :copy-var-names
+             copy-var-names-button-color
+             false
+             (chip/text "copy var names" chip/text-color font)
+             (fn [_node event]
+               (if (= :mouse-clicked (:type event))
+                 (do
+                   (clipboard/spit-plain-text-to-clipboard
+                    (cart-var-names-text (:cart @state-atom)))
+                   :stop)
+                 event))))
+
+(deftest test-copy-var-names-button-copies-the-cart-var-names
+  (let [copied-text (atom nil)
+        state-atom (dependable-atom/atom
+                    {:cart [["example.b" "y"] ["example.a" "x"]]
+                     :version 0})
+        button (copy-var-names-button state-atom (visuals/default-font))]
+    (with-redefs [clipboard/spit-plain-text-to-clipboard
+                  (fn [text]
+                    (reset! copied-text text))]
+      (is (= :stop ((:mouse-event-handler button)
+                    button
+                    {:type :mouse-clicked})))
+      (is (= "example.a/x\nexample.b/y" @copied-text))
+      (testing "other events are passed through"
+        (let [event {:type :mouse-moved}]
+          (is (= event ((:mouse-event-handler button) button event))))))))
+
 (def ^:private cart-pane-gap 10)
 
 (defn- cart-panes
@@ -6010,7 +6057,8 @@
         tag-associations (:tag-associations state)]
     (layouts/fill
      :down
-     (layouts/flow (show-only-cart-button state-atom font))
+     (layouts/flow (show-only-cart-button state-atom font)
+                   (copy-var-names-button state-atom font))
      (cart-panes
       (fill-available-area
        (source-scroll-view
