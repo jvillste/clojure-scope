@@ -33,7 +33,7 @@
    [medley.core :as medley])
   (:import
    (java.awt BasicStroke Color Graphics2D RenderingHints)
-   (java.awt.geom Ellipse2D$Double Path2D$Double)
+   (java.awt.geom Ellipse2D$Double Path2D$Double Rectangle2D$Double)
    (java.lang.foreign Arena MemorySegment ValueLayout)))
 
 (def ^:private default-font-size 40)
@@ -420,7 +420,8 @@
          spring-view-keyboard-event-handler
          filter-panel-height
          set-filter-panel-height! set-filter-panel-height-dragging!
-         panel-height-at-event event-y-coordinate)
+         panel-height-at-event event-y-coordinate
+         group-bounding-boxes)
 
 (def ^:private keyboard-shortcuts
   "The keyboard shortcuts of the graph view. The handlers and the button labels
@@ -995,6 +996,22 @@
       (is (< (Math/abs (- mouse-x (+ new-content-x new-scroll-x))) 1.0e-6))
       (is (< (Math/abs (- mouse-y (+ new-content-y new-scroll-y))) 1.0e-6))
       (is (= 2.0 new-zoom)))))
+
+(defn- graph-color
+  "Returns an AWT color from an [red green blue] or [red green blue alpha]
+  color vector with channel values in the range 0.0 to 1.0."
+  [color-values]
+  (let [[red green blue alpha] color-values]
+    (Color. (float red)
+            (float green)
+            (float blue)
+            (float (or alpha 1.0)))))
+
+(deftest test-graph-color
+  (is (= (Color. (float 0.25) (float 0.5) (float 0.75))
+         (graph-color [0.25 0.5 0.75])))
+  (is (= (Color. (float 0.25) (float 0.5) (float 0.75) (float 0.5))
+         (graph-color [0.25 0.5 0.75 0.5]))))
 
 (defn- draw-arrow!
   [^Path2D$Double line-path ^Path2D$Double head-path x1 y1 x2 y2]
@@ -2598,6 +2615,21 @@
           (try
             (.clipRect graphics 0 0 (int width) (int height))
             (.setRenderingHint graphics RenderingHints/KEY_ANTIALIASING RenderingHints/VALUE_ANTIALIAS_ON)
+            (.setStroke graphics (BasicStroke. 2.0))
+            (doseq [[_group-key {:keys [x y width height]} group-color]
+                    (group-bounding-boxes state
+                                          (groups-for-state state)
+                                          visible-node-indices
+                                          positions
+                                          translate-x
+                                          translate-y
+                                          scale)]
+              (.setColor graphics (graph-color group-color))
+              (.draw graphics
+                     (Rectangle2D$Double. (double x)
+                                          (double y)
+                                          (double width)
+                                          (double height))))
             (.setColor graphics edge-color)
             (.setStroke graphics (BasicStroke. 1.5))
             (.draw graphics line-path)
@@ -3365,6 +3397,130 @@
                             {1 [0.4 0.5 0.6]}
                             1)))
   (is (= [1.0 1.0 1.0] (group-label-color {} {} :ungrouped))))
+
+(def ^:private group-box-padding 24.0)
+
+(defn- group-bounds
+  "Returns [group-key [minimum-x minimum-y maximum-x maximum-y]] pairs for
+  the groups of the given node indices in graph coordinates. Groups without
+  nodes are not returned."
+  [groups node-indices ^floats positions]
+  (->> (group-by (fn [node-index]
+                   (nth groups node-index))
+                 node-indices)
+       (sort-by (comp str key))
+       (mapv (fn [[group-key node-indices]]
+               (let [first-index (first node-indices)
+                     first-x (aget positions (int (* 2 first-index)))
+                     first-y (aget positions (int (inc (* 2 first-index))))]
+                 [group-key
+                  (reduce (fn [[minimum-x minimum-y maximum-x maximum-y] node-index]
+                            (let [x (aget positions (int (* 2 node-index)))
+                                  y (aget positions (int (inc (* 2 node-index))))]
+                              [(min minimum-x x)
+                               (min minimum-y y)
+                               (max maximum-x x)
+                               (max maximum-y y)]))
+                          [first-x first-y first-x first-y]
+                          (rest node-indices))])))))
+
+(deftest test-group-bounds
+  (let [positions (float-array [0.0 0.0 10.0 0.0 0.0 10.0 10.0 10.0])]
+    (is (= [[:first [0.0 0.0 10.0 0.0]]
+            [:second [0.0 10.0 10.0 10.0]]]
+           (group-bounds [:first :first :second :second]
+                         [0 1 2 3]
+                         positions)))
+    (testing "only the groups of the given nodes are returned"
+      (is (= [[:first [0.0 0.0 10.0 0.0]]]
+             (group-bounds [:first :first :second :second]
+                           [0 1]
+                           positions))))
+    (testing "a single node group has a zero sized bound"
+      (is (= [[:first [5.0 7.0 5.0 7.0]]]
+             (group-bounds [:first]
+                           [0]
+                           (float-array [5.0 7.0])))))))
+
+(defn- group-bounding-boxes
+  "Returns [group-key rectangle color] triples for the groups of the given
+  nodes. The rectangle is in content coordinates and is padded around the
+  nodes of the group. Groups without a label are left out."
+  [state groups node-indices positions translate-x translate-y scale]
+  (let [tag-colors-by-id (tag/tag-colors (:tags state))]
+    (->> (group-bounds groups node-indices positions)
+         (keep (fn [[group-key [minimum-x minimum-y maximum-x maximum-y]]]
+                 (when (group-label-text state group-key)
+                   (let [[content-left content-top]
+                         (graph-point-to-content translate-x translate-y scale
+                                                 [minimum-x maximum-y])
+                         [content-right content-bottom]
+                         (graph-point-to-content translate-x translate-y scale
+                                                 [maximum-x minimum-y])]
+                     [group-key
+                      {:x (- (double content-left) group-box-padding)
+                       :y (- (double content-top) group-box-padding)
+                       :width (+ (- (double content-right)
+                                    (double content-left))
+                                 (* 2.0 group-box-padding))
+                       :height (+ (- (double content-bottom)
+                                     (double content-top))
+                                  (* 2.0 group-box-padding))}
+                      (group-label-color state tag-colors-by-id group-key)]))))
+         vec)))
+
+(deftest test-group-bounding-boxes
+  (let [state {:tags [{:id 1 :label "layout"}]
+               :namespace-colors {"example.a" [0.1 0.2 0.3]}
+               :namespace-var-counts {"example.a" 1}}
+        positions (float-array [0.0 0.0 10.0 0.0])]
+    (let [[[group-key rectangle color]]
+          (group-bounding-boxes state
+                                ["example.a" "example.a"]
+                                [0 1]
+                                positions
+                                60.0
+                                60.0
+                                1.0)]
+      (is (= "example.a" group-key))
+      (is (= {:x 36.0 :y 36.0 :width 58.0 :height 48.0}
+             rectangle))
+      (is (= (group-label-color state {} "example.a")
+             color)))
+    (testing "the y axis is flipped with the graph transform"
+      (let [[[_ {:keys [x y width height]} _]]
+            (group-bounding-boxes state
+                                  ["example.a" "example.a"]
+                                  [0 1]
+                                  (float-array [0.0 0.0 10.0 0.0])
+                                  60.0
+                                  80.0
+                                  2.0)]
+        (is (= 36.0 x))
+        (is (= 56.0 y))
+        (is (= 68.0 width))
+        (is (= 48.0 height))))
+    (testing "tag groups use the color of the tag label"
+      (let [tag-state {:tags [{:id 1 :label "layout"}]}
+            [[_group-key _rectangle color]]
+            (group-bounding-boxes tag-state
+                                  [1 1]
+                                  [0 1]
+                                  positions
+                                  60.0
+                                  60.0
+                                  1.0)]
+        (is (= (group-label-color tag-state (tag/tag-colors (:tags tag-state)) 1)
+               color))))
+    (testing "groups without a label are left out"
+      (is (= []
+             (group-bounding-boxes {:tags []}
+                                   [:monolithic :monolithic]
+                                   [0 1]
+                                   positions
+                                   60.0
+                                   60.0
+                                   1.0))))))
 
 (def ^:private group-label-nodes-atom (atom {}))
 
