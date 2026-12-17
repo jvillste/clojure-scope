@@ -417,7 +417,10 @@
          current-group-layout-signature drag-event-handler
          cart-tab-content toggle-filter-panel! tabbed-panel
          toggle-visualization-option! visualization-flag
-         spring-view-keyboard-event-handler)
+         spring-view-keyboard-event-handler
+         filter-panel-height
+         set-filter-panel-height! set-filter-panel-height-dragging!
+         panel-height-at-event event-y-coordinate)
 
 (def ^:private keyboard-shortcuts
   "The keyboard shortcuts of the graph view. The handlers and the button labels
@@ -2406,6 +2409,20 @@
         local-point? (and (number? (:local-x event))
                           (number? (:local-y event)))]
     (cond
+      (and (:filter-panel-height-dragging? state)
+           (= :mouse-moved (:type event))
+           (number? (event-y-coordinate event)))
+      (do
+        (set-filter-panel-height! state-atom
+                                  (panel-height-at-event state event))
+        :stop)
+
+      (and (:filter-panel-height-dragging? state)
+           (= :mouse-released (:type event)))
+      (do
+        (set-filter-panel-height-dragging! state-atom false)
+        :stop)
+
       (and (= :mouse-pressed (:type event))
            local-point?
            (not= :coming-up (:handling-phase event))
@@ -3702,7 +3719,7 @@
   headers."
   [state]
   (max 1
-       (- (quot (long (:canvas-height state)) 2)
+       (- (long (filter-panel-height state))
           100)))
 
 (deftest test-tab-content-maximum-height
@@ -3769,6 +3786,113 @@
                                           :handling-phase :on-target})))))
 
 (def ^:private minimum-tag-filter-panel-height 90)
+
+(defn- clamp-filter-panel-height
+  "Returns the panel height clamped between the minimum height and the canvas
+  height."
+  [height canvas-height]
+  (let [canvas-height (long (or canvas-height 1000))
+        maximum-height (max minimum-tag-filter-panel-height canvas-height)]
+    (max minimum-tag-filter-panel-height
+         (min maximum-height
+              (long height)))))
+
+(deftest test-clamp-filter-panel-height
+  (is (= 350 (clamp-filter-panel-height 350 700)))
+  (is (= minimum-tag-filter-panel-height
+         (clamp-filter-panel-height 10 700)))
+  (is (= 700 (clamp-filter-panel-height 1000 700)))
+  (is (= minimum-tag-filter-panel-height
+         (clamp-filter-panel-height 10 50))))
+
+(defn- filter-panel-height
+  "Returns the height of the bottom panel. The default height is half of the
+  canvas. The height set by dragging the top edge is kept in the state."
+  [state]
+  (let [canvas-height (long (or (:canvas-height state) 1000))]
+    (clamp-filter-panel-height
+     (or (:filter-panel-height state)
+         (quot canvas-height 2))
+     canvas-height)))
+
+(deftest test-filter-panel-height
+  (is (= 350 (filter-panel-height {:canvas-height 700})))
+  (is (= 400 (filter-panel-height {:canvas-height 700
+                                   :filter-panel-height 400})))
+  (is (= 700 (filter-panel-height {:canvas-height 700
+                                   :filter-panel-height 1000}))))
+
+(defn- set-filter-panel-height!
+  [state-atom height]
+  (let [canvas-height (:canvas-height @state-atom 1000)
+        height (clamp-filter-panel-height height canvas-height)]
+    (swap! state-atom
+           (fn [state]
+             (if (= height (:filter-panel-height state))
+               state
+               (-> state
+                   (assoc :filter-panel-height height)
+                   (update :version inc)))))))
+
+(deftest test-set-filter-panel-height
+  (let [state-atom (dependable-atom/atom {:canvas-height 700
+                                          :version 0})]
+    (set-filter-panel-height! state-atom 420)
+    (is (= 420 (:filter-panel-height @state-atom)))
+    (is (= 1 (:version @state-atom)))
+    (set-filter-panel-height! state-atom 420)
+    (is (= 1 (:version @state-atom)))
+    (set-filter-panel-height! state-atom 1000)
+    (is (= 700 (:filter-panel-height @state-atom)))
+    (is (= 2 (:version @state-atom)))))
+
+(defn- set-filter-panel-height-dragging!
+  [state-atom dragging?]
+  (swap! state-atom
+         (fn [state]
+           (if (= (boolean dragging?)
+                  (boolean (:filter-panel-height-dragging? state)))
+             state
+             (-> state
+                 (assoc :filter-panel-height-dragging? dragging?)
+                 (update :version inc))))))
+
+(deftest test-set-filter-panel-height-dragging
+  (let [state-atom (dependable-atom/atom {:version 0})]
+    (set-filter-panel-height-dragging! state-atom true)
+    (is (true? (:filter-panel-height-dragging? @state-atom)))
+    (is (= 1 (:version @state-atom)))
+    (set-filter-panel-height-dragging! state-atom true)
+    (is (= 1 (:version @state-atom)))
+    (set-filter-panel-height-dragging! state-atom false)
+    (is (false? (:filter-panel-height-dragging? @state-atom)))
+    (is (= 2 (:version @state-atom)))))
+
+(defn- event-y-coordinate
+  "Returns the window y coordinate of a mouse event."
+  [event]
+  (or (:y event)
+      (:local-y event)))
+
+(defn- panel-height-at-event
+  "Returns the panel height that places the top edge of the panel at the mouse
+  event."
+  [state event]
+  (clamp-filter-panel-height
+   (- (double (or (:canvas-height state) 1000))
+      (double (event-y-coordinate event)))
+   (:canvas-height state)))
+
+(deftest test-panel-height-at-event
+  (is (= 400 (panel-height-at-event {:canvas-height 700}
+                                    {:y 300})))
+  (is (= 450 (panel-height-at-event {:canvas-height 700}
+                                    {:local-y 250})))
+  (is (= minimum-tag-filter-panel-height
+         (panel-height-at-event {:canvas-height 700}
+                                {:y 699})))
+  (is (= 700 (panel-height-at-event {:canvas-height 700}
+                                    {:y 0}))))
 
 (defn- filter-panel-hidden?
   [state]
@@ -4900,42 +5024,67 @@
     (is (some #{"var labels (d)"}
               (tree-seq coll? seq content)))))
 
+(defn- chip-scroll-state-atom
+  "Returns the scroll state atom of the chip listing of the tab."
+  [state tab]
+  (or (get-in state [:chip-scroll-state-atoms tab])
+      (dependable-atom/atom {:x 0 :y 0})))
+
+(defn- chip-scroll-pane
+  "Returns the content inside a clipped scroll pane. The content scrolls with
+  the mouse wheel. The clip node is placed at the origin of its wrapper so that
+  the clipped image is rendered at the right position."
+  [state-atom tab content]
+  (let [scroll-state-atom (chip-scroll-state-atom @state-atom tab)]
+    (assoc (fill-available-area
+            (source-scroll-view scroll-state-atom content))
+           :type :scroll-pane
+           :local-id [:chip-scroll-pane tab])))
+
 (defn- tab-content
   [state-atom font]
   (case (active-tab @state-atom)
     :group-layout
-    (layouts/vertically-2 {}
-                          [tag/tag-filter-list state-atom :group-layout font]
-                          [namespace-filter/namespace-filter-list
-                           state-atom
-                           :group-layout
-                           (:namespace-colors @state-atom)
-                           font]
-                          [var-filter/defining-form-filter-list
-                           state-atom :group-layout font]
-                          [var-filter/visibility-filter-list
-                           state-atom :group-layout font])
+    [chip-scroll-pane
+     state-atom
+     :group-layout
+     (layouts/vertically-2 {}
+                           [tag/tag-filter-list state-atom :group-layout font]
+                           [namespace-filter/namespace-filter-list
+                            state-atom
+                            :group-layout
+                            (:namespace-colors @state-atom)
+                            font]
+                           [var-filter/defining-form-filter-list
+                            state-atom :group-layout font]
+                           [var-filter/visibility-filter-list
+                            state-atom :group-layout font])]
 
     :filters
-    (layouts/vertically-2 {}
-                          [tag/tag-filter-list state-atom :filters font]
-                          [namespace-filter/namespace-filter-list
-                           state-atom
-                           :filters
-                           (:namespace-colors @state-atom)
-                           font]
-                          [var-filter/defining-form-filter-list
-                           state-atom :filters font]
-                          [var-filter/visibility-filter-list
-                           state-atom :filters font])
+    [chip-scroll-pane
+     state-atom
+     :filters
+     (layouts/vertically-2 {}
+                           [tag/tag-filter-list state-atom :filters font]
+                           [namespace-filter/namespace-filter-list
+                            state-atom
+                            :filters
+                            (:namespace-colors @state-atom)
+                            font]
+                           [var-filter/defining-form-filter-list
+                            state-atom :filters font]
+                           [var-filter/visibility-filter-list
+                            state-atom :filters font])]
 
     :cart
     {:local-id :cart-content
      :node [cart-tab-content state-atom font]}
 
     :tags
-    {:local-id :tags-content
-     :node [tag/tag-list state-atom font]}
+    [chip-scroll-pane
+     state-atom
+     :tags
+     [tag/tag-list state-atom font]]
 
     :visualization
     {:local-id :visualization-content
@@ -4943,46 +5092,245 @@
 
     nil))
 
+(def ^:private panel-resize-handle-height 10)
+
+(defn- panel-resize-handle
+  "Returns the draggable top edge of the panel."
+  [state-atom]
+  (let [state @state-atom]
+    {:type ::panel-resize-handle
+     :local-id :panel-resize-handle
+     :z 1
+     :version (:version state)
+     :get-size (fn [_node available-width _available-height]
+                 {:width available-width
+                  :height panel-resize-handle-height})
+     :image-function-parameter-keys [:width :height :version]
+     :draw-function
+     (fn [^Graphics2D graphics width height _version]
+       (let [bar-width (min 120.0 (* 0.15 (double width)))
+             bar-height 4.0
+             bar-x (/ (- (double width) bar-width) 2.0)
+             bar-y (/ (- (double height) bar-height) 2.0)]
+         (.setRenderingHint graphics
+                            RenderingHints/KEY_ANTIALIASING
+                            RenderingHints/VALUE_ANTIALIAS_ON)
+         (.setColor graphics (Color. 150 150 165 200))
+         (.fillRoundRect graphics
+                         (int bar-x)
+                         (int bar-y)
+                         (int bar-width)
+                         (int bar-height)
+                         (int bar-height)
+                         (int bar-height))))
+     :mouse-event-handler
+     (fn [_node event]
+       (let [event-type (:type event)
+             event-y (event-y-coordinate event)
+             dragging? (boolean (:filter-panel-height-dragging? @state-atom))]
+         (cond
+           (and (= :mouse-pressed event-type)
+                (number? event-y))
+           (do
+             (set-filter-panel-height! state-atom
+                                       (panel-height-at-event @state-atom
+                                                              (assoc event :y event-y)))
+             (set-filter-panel-height-dragging! state-atom true)
+             :stop)
+
+           (and (= :mouse-moved event-type)
+                dragging?
+                (number? event-y))
+           (do
+             (set-filter-panel-height! state-atom
+                                       (panel-height-at-event @state-atom
+                                                              (assoc event :y event-y)))
+             :stop)
+
+           (= :mouse-released event-type)
+           (do
+             (set-filter-panel-height-dragging! state-atom false)
+             :stop)
+
+           :else
+           event)))}))
+
 (defn- tabbed-panel
   [state-atom]
   (let [state @state-atom
-        canvas-height (:canvas-height state)
+        canvas-height (long (:canvas-height state))
         font (small-spring-graph-font)]
     (if (filter-panel-hidden? state)
       (bottom-right-aligned
        (panel-box
         (filter-panel-toggle-button state-atom font)))
-      (let [panel-height (max minimum-tag-filter-panel-height
-                              (quot canvas-height 2))]
+      (let [panel-height (filter-panel-height state)]
         (bottom-panel (- canvas-height panel-height)
                       panel-height
-                      (bottom-aligned
-                       (panel-box
-                        (layouts/vertically-2 {}
-                                              (layouts/superimpose
-                                               ;; The tab buttons wrap before the
-                                               ;; search and close buttons so
-                                               ;; that they do not overlap.
-                                               (layouts/with-maximum-size
-                                                 (max 100
-                                                      (- (:canvas-width state)
-                                                         500))
-                                                 nil
-                                                 (layouts/flow
-                                                  (map (fn [tab]
-                                                         [tab-button state-atom tab font])
-                                                       (available-tabs state))))
-                                               (top-right-aligned
-                                                (apply layouts/horizontally-2
-                                                       {}
-                                                       (remove nil?
-                                                               [[search-box-with-suggestions state-atom font]
-                                                                [filter-panel-toggle-button state-atom font]]))))
-                                              (layouts/flow
-                                               (when (contains? #{:group-layout :filters}
-                                                                (active-tab state))
-                                                 [clear-tab-button state-atom font]))
-                                              [tab-content state-atom font]))))))))
+                      (layouts/superimpose
+                       (bottom-aligned
+                        (panel-box
+                         (layouts/fill
+                          :down
+                          (layouts/vertically-2 {}
+                                                (layouts/superimpose
+                                                 ;; The tab buttons wrap before the
+                                                 ;; search and close buttons so
+                                                 ;; that they do not overlap.
+                                                 (layouts/with-maximum-size
+                                                   (max 100
+                                                        (- (:canvas-width state)
+                                                           500))
+                                                   nil
+                                                   (layouts/flow
+                                                    (map (fn [tab]
+                                                           [tab-button state-atom tab font])
+                                                         (available-tabs state))))
+                                                 (top-right-aligned
+                                                  (apply layouts/horizontally-2
+                                                         {}
+                                                         (remove nil?
+                                                                 [[search-box-with-suggestions state-atom font]
+                                                                  [filter-panel-toggle-button state-atom font]]))))
+                                                (layouts/flow
+                                                 (when (contains? #{:group-layout :filters}
+                                                                  (active-tab state))
+                                                   [clear-tab-button state-atom font])))
+                          [tab-content state-atom font])))
+                       (panel-resize-handle state-atom)))))))
+
+(defn- find-laid-out-node
+  "Returns the first laid-out node that matches the predicate."
+  [node predicate]
+  (when (map? node)
+    (if (predicate node)
+      node
+      (some #(find-laid-out-node % predicate)
+            (:children node)))))
+
+(deftest test-chip-tabs-have-scroll-panes-outside-the-clear-button
+  (with-bindings (application/create-event-handling-state)
+    (doseq [active-tab [:group-layout :filters :tags]]
+      (testing (str active-tab)
+        (let [scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+              state-atom (dependable-atom/atom
+                          {:canvas-height 700
+                           :canvas-width 1000
+                           :tags (mapv (fn [id] {:id id :label (str "tag-" id)})
+                                       (range 20))
+                           :tag-associations {}
+                           :vars [["example.a" "x"]]
+                           :namespace-colors {}
+                           :selected-var ["example.a" "x"]
+                           :active-tab active-tab
+                           :filter-panel-hidden? false
+                           :chip-selections {}
+                           :chip-scroll-state-atoms {active-tab scroll-state-atom}
+                           :version 0})
+              panel (tabbed-panel state-atom)
+              laid-out (layout/layout-scene-graph
+                        (view-compiler/compile-view-calls panel)
+                        1000 700)
+              scroll-pane (find-laid-out-node
+                           laid-out
+                           #(= [:chip-scroll-pane active-tab] (:local-id %)))
+              clip-node (find-laid-out-node scroll-pane
+                                            #(= :clip (:type %)))]
+          (is (some? scroll-pane))
+          (is (= :scroll-pane (:type scroll-pane)))
+          (is (some? clip-node))
+          (testing "the chips can be scrolled"
+            (is (= :stop
+                   ((:mouse-event-handler clip-node)
+                    clip-node
+                    {:type :mouse-wheel-rotated
+                     :handling-phase :going-down
+                     :precise-wheel-rotation 2.0})))
+            (is (neg? (:y @scroll-state-atom))))
+          (when (contains? #{:group-layout :filters} active-tab)
+            (let [clear-button (find-laid-out-node
+                                laid-out
+                                #(= [:clear-tab active-tab] (:local-id %)))]
+              (is (some? clear-button))
+              (testing "the clear button is above the scroll pane"
+                (is (<= (+ (:y clear-button) (:height clear-button))
+                        (:y scroll-pane)))))))))))
+
+(deftest test-panel-resize-handle-drags-the-panel-height
+  (let [state-atom (dependable-atom/atom
+                    {:canvas-height 700
+                     :canvas-width 1000
+                     :filter-panel-height 350
+                     :filter-panel-height-dragging? false
+                     :version 0})
+        handle (panel-resize-handle state-atom)
+        handler (:mouse-event-handler handle)]
+    (testing "a move without a press does not change the height"
+      (handler handle {:type :mouse-moved :y 200})
+      (is (= 350 (:filter-panel-height @state-atom)))
+      (is (false? (:filter-panel-height-dragging? @state-atom))))
+    (testing "pressing the top edge starts dragging and sets the height"
+      (is (= :stop (handler handle {:type :mouse-pressed :y 300})))
+      (is (= 400 (:filter-panel-height @state-atom)))
+      (is (true? (:filter-panel-height-dragging? @state-atom))))
+    (testing "moving changes the height"
+      (is (= :stop (handler handle {:type :mouse-moved :y 200})))
+      (is (= 500 (:filter-panel-height @state-atom))))
+    (testing "releasing stops dragging"
+      (is (= :stop (handler handle {:type :mouse-released :y 200})))
+      (is (false? (:filter-panel-height-dragging? @state-atom)))
+      (handler handle {:type :mouse-moved :y 100})
+      (is (= 500 (:filter-panel-height @state-atom))))
+    (testing "the height stays between the minimum and the canvas height"
+      (handler handle {:type :mouse-pressed :y 699})
+      (is (= minimum-tag-filter-panel-height
+             (:filter-panel-height @state-atom)))
+      (handler handle {:type :mouse-moved :y 0})
+      (is (= 700 (:filter-panel-height @state-atom)))
+      (handler handle {:type :mouse-released :y 0}))))
+
+(deftest test-panel-resize-continues-when-the-mouse-leaves-the-handle
+  (let [state-atom (dependable-atom/atom
+                    {:canvas-height 700
+                     :canvas-width 1000
+                     :filter-panel-height 350
+                     :filter-panel-height-dragging? true
+                     :scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                     :version 0})]
+    (is (= :stop (drag-event-handler state-atom
+                                     {:type :mouse-moved
+                                      :y 250})))
+    (is (= 450 (:filter-panel-height @state-atom)))
+    (is (= :stop (drag-event-handler state-atom
+                                     {:type :mouse-released
+                                      :y 250})))
+    (is (false? (:filter-panel-height-dragging? @state-atom)))))
+
+(deftest test-tabbed-panel-places-the-resize-handle-on-the-top-edge
+  (with-bindings (application/create-event-handling-state)
+    (let [panel-top-for (fn [panel-height]
+                          (let [panel (tabbed-panel
+                                       (dependable-atom/atom
+                                        {:canvas-height 700
+                                         :canvas-width 1000
+                                         :tags []
+                                         :tag-associations {}
+                                         :vars [["example.a" "x"]]
+                                         :namespace-colors {}
+                                         :active-tab :group-layout
+                                         :filter-panel-hidden? false
+                                         :filter-panel-height panel-height
+                                         :version 0}))
+                                laid-out (layout/layout-scene-graph
+                                          (view-compiler/compile-view-calls panel)
+                                          1000 700)
+                                handle (first
+                                        (filter
+                                         #(= :panel-resize-handle (:local-id %))
+                                         (scene-graph/flatten laid-out)))]
+                            (:y handle)))]
+      (is (= 350 (panel-top-for nil)))
+      (is (= 200 (panel-top-for 500))))))
 
 (deftest test-tab-buttons-do-not-overlap-the-clear-button
   (with-bindings (application/create-event-handling-state)
@@ -5675,6 +6023,11 @@
                               :scroll-state-atom scroll-state-atom
                               :source-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
                               :cart-scroll-state-atom (dependable-atom/atom {:x 0 :y 0})
+                              :chip-scroll-state-atoms
+                              {:group-layout (dependable-atom/atom {:x 0 :y 0})
+                               :filters (dependable-atom/atom {:x 0 :y 0})
+                               :tags (dependable-atom/atom {:x 0 :y 0})}
+                              :filter-panel-height-dragging? false
                               :last-window-width initial-viewport-width
                               :last-window-height initial-viewport-height
                               :canvas-width initial-viewport-width
