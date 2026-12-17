@@ -33,12 +33,14 @@
     new-state))
 
 (defn load-state!
-  "Merges the state in the file named by file-name into the state atom. Does
-  nothing when the file does not exist."
+  "Replaces the state atom with the state in the file named by file-name.
+  Uses the initial state when the file does not exist."
   []
   (let [file (io/file @file-name)]
-    (when (.exists file)
-      (swap! state-atom merge (edn/read-string (slurp file))))))
+    (reset! state-atom
+            (merge (initial-state)
+                   (when (.exists file)
+                     (edn/read-string (slurp file)))))))
 
 (defn- with-temporary-state-file
   [test-function]
@@ -77,15 +79,17 @@
   (spit @file-name (pr-str {:tags [{:id 3 :label "loaded"}]
                             :next-tag-id 4
                             :tag-associations {}}))
-  (reset! state-atom (initial-state))
+  (reset! state-atom {:tags [{:id 9 :label "stale"}]
+                      :next-tag-id 9
+                      :tag-associations {}})
   (load-state!)
   (is (= [{:id 3 :label "loaded"}] (:tags @state-atom)))
   (is (= 4 (:next-tag-id @state-atom))))
 
-(deftest test-load-state!-keeps-the-state-when-there-is-no-file
+(deftest test-load-state!-resets-the-state-when-there-is-no-file
   (.delete (io/file @file-name))
-  (reset! state-atom {:tags []
+  (reset! state-atom {:tags [{:id 0 :label "stale"}]
                       :next-tag-id 7
-                      :tag-associations {}})
+                      :tag-associations {["example" "var"] #{0}}})
   (load-state!)
-  (is (= 7 (:next-tag-id @state-atom))))
+  (is (= (initial-state) @state-atom)))
