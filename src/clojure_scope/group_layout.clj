@@ -67,21 +67,24 @@
 
 (defn tag-groups-for-tag-ids
   "Returns the group of every var. The groups are the leaf tags below the
-  parent tags. A var that belongs to many groups is put in the one with the
-  smallest id. A var that does not belong to any group is put in the
-  :ungrouped group."
+  parent tags and the parent tags themselves for the vars tagged directly with
+  them. A var that belongs to many groups is put in the one with the smallest
+  id. A var that does not belong to any group is put in the :ungrouped group."
   [vars tag-associations tags parent-tag-ids]
-  (let [leaf-tag-ids (leaf-tag-ids-below tags parent-tag-ids)]
+  (let [leaf-tag-ids (leaf-tag-ids-below tags parent-tag-ids)
+        parent-tag-id-set (set parent-tag-ids)]
     (mapv (fn [var]
-            (or (first (sort (filter leaf-tag-ids (get tag-associations var #{}))))
-                :ungrouped))
+            (let [tag-ids (get tag-associations var #{})]
+              (or (first (sort (filter leaf-tag-ids tag-ids)))
+                  (first (sort (filter parent-tag-id-set tag-ids)))
+                  :ungrouped)))
           vars)))
 
 (defn tag-groups
   "Returns the group of every var. The groups are the leaf tags below the
-  parent tag. A var that belongs to many groups is put in the one with the
-  smallest id. A var that does not belong to any group is put in the
-  :ungrouped group."
+  parent tag and the parent tag itself for the vars tagged directly with it. A
+  var that belongs to many groups is put in the one with the smallest id. A var
+  that does not belong to any group is put in the :ungrouped group."
   [vars tag-associations tags parent-tag-id]
   (tag-groups-for-tag-ids vars tag-associations tags [parent-tag-id]))
 
@@ -94,7 +97,7 @@
                           ["example.a" "y"] #{1 2}
                           ["example.b" "z"] #{0}
                           ["example.b" "w"] #{}}]
-    (is (= [1 1 :ungrouped :ungrouped]
+    (is (= [1 1 0 :ungrouped]
            (tag-groups vars tag-associations tags 0)))))
 
 (deftest test-tag-groups-for-tag-ids
@@ -109,6 +112,13 @@
     (testing "groups the leaves below every parent tag"
       (is (= [1 3 :ungrouped]
              (tag-groups-for-tag-ids vars tag-associations tags [0 2]))))
+    (testing "a var tagged directly with a parent tag is grouped under the parent tag"
+      (is (= [1 3 0]
+             (tag-groups-for-tag-ids
+              vars
+              (assoc tag-associations ["example.b" "z"] #{0})
+              tags
+              [0 2]))))
     (testing "a var is in the group with the smallest id"
       (is (= [1 1 :ungrouped]
              (tag-groups-for-tag-ids
