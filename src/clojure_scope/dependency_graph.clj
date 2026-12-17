@@ -825,6 +825,11 @@
 (def ^:private node-color (Color. 80 150 255))
 (def ^:private selected-node-color (Color. 255 210 80))
 (def ^:private selected-label-color [1.0 0.82 0.3])
+(def ^:private selected-label-box-fill-color [1.0 1.0 1.0 0.2])
+(def ^:private selected-label-box-border-color [1.0 1.0 1.0 1.0])
+(def ^:private selected-label-box-line-width 2)
+(def ^:private selected-label-box-margin 5)
+(def ^:private selected-label-box-corner-arc-radius 20)
 (def ^:private selected-var-tab-ids
   "The tabs that show the selected var."
   #{:tags})
@@ -1069,14 +1074,8 @@
   "Returns the color of the label of the node."
   [state node-index]
   (let [var (nth (:vars state) node-index)]
-    (cond
-      (= node-index (:selected-index state))
-      selected-label-color
-
-      (contains? (set (:cart state)) var)
+    (if (contains? (set (:cart state)) var)
       cart-label-color
-
-      :else
       (get (:namespace-colors state)
            (var-namespace var)
            [1.0 1.0 1.0]))))
@@ -1087,8 +1086,8 @@
                :selected-index 0
                :namespace-colors {"example.a" [0.1 0.2 0.3]
                                   "example.b" [0.4 0.5 0.6]}}]
-    (testing "the selected var is highlighted"
-      (is (= selected-label-color (node-label-color state 0))))
+    (testing "the selected var uses its namespace color"
+      (is (= [0.1 0.2 0.3] (node-label-color state 0))))
     (testing "the vars in the cart are highlighted with white"
       (is (= cart-label-color (node-label-color state 1))))
     (testing "the other vars use the namespace color"
@@ -3001,13 +3000,16 @@
   "Returns the state-derived values that a label needs. They are passed to
   the label node so that creating the node does not depend on the whole
   state atom."
-  [state var var-tags tag-colors tag-var-counts]
-  {:name-line (var-name-line state var)
-   :namespace-line (var-namespace-line state var)
-   :tags var-tags
-   :tag-colors tag-colors
-   :tag-var-counts tag-var-counts
-   :show-tags? (visualization-flag state :show-var-tags?)})
+  ([state var var-tags tag-colors tag-var-counts]
+   (label-values state var var-tags tag-colors tag-var-counts false))
+  ([state var var-tags tag-colors tag-var-counts selected?]
+   {:name-line (var-name-line state var)
+    :namespace-line (var-namespace-line state var)
+    :tags var-tags
+    :tag-colors tag-colors
+    :tag-var-counts tag-var-counts
+    :show-tags? (visualization-flag state :show-var-tags?)
+    :selected? selected?}))
 
 (deftest test-label-values
   (let [var ["example.a" "x"]
@@ -3024,7 +3026,98 @@
     (is (= [{:id 1 :label "tag"}] (:tags values)))
     (is (= {1 [0.1 0.2 0.3]} (:tag-colors values)))
     (is (= {1 2} (:tag-var-counts values)))
-    (is (false? (:show-tags? values)))))
+    (is (false? (:show-tags? values)))
+    (is (false? (:selected? values)))))
+
+(defn- content-flow-rows
+  "Returns the rows of the children wrapped to the maximum width. Every row is
+  a map with the children of the row, the width of the row and the height of the
+  row."
+  [children maximum-width]
+  (loop [rows []
+         row []
+         row-width 0.0
+         row-height 0.0
+         remaining-children (seq children)]
+    (if-let [child (first remaining-children)]
+      (let [child-width (double (or (:width child) 0))
+            child-height (double (or (:height child) 0))]
+        (if (and (seq row)
+                 (> (+ row-width child-width) (double maximum-width)))
+          (recur (conj rows {:children row
+                             :width row-width
+                             :height row-height})
+                 [child]
+                 child-width
+                 child-height
+                 (rest remaining-children))
+          (recur rows
+                 (conj row child)
+                 (+ row-width child-width)
+                 (max row-height child-height)
+                 (rest remaining-children))))
+      (if (seq row)
+        (conj rows {:children row
+                    :width row-width
+                    :height row-height})
+        rows))))
+
+(deftest test-content-flow-rows
+  (let [children [{:width 20 :height 10}
+                  {:width 30 :height 12}
+                  {:width 15 :height 9}]]
+    (is (= [{:children (subvec children 0 2) :width 50.0 :height 12.0}
+            {:children (subvec children 2 3) :width 15.0 :height 9.0}]
+           (content-flow-rows children 50)))
+    (is (= [{:children children :width 65.0 :height 12.0}]
+           (content-flow-rows children 100)))))
+
+(defn- content-flow
+  "Returns a flow layout whose width is the width of its widest row instead of
+  the available width. This lets a label's bounding box fit its contents."
+  [& children]
+  (let [children (vec (remove nil? children))]
+    {:type ::content-flow
+     :children children
+     :get-size (fn [node available-width _available-height]
+                 (let [rows (content-flow-rows (:children node) available-width)]
+                   {:width (reduce max 0.0 (map :width rows))
+                    :height (reduce + 0.0 (map :height rows))}))
+     :make-layout
+     (fn [node]
+       (let [rows (content-flow-rows (:children node) (:width node))
+             row-positions (map vector
+                                (reductions + 0.0 (map :height rows))
+                                rows)]
+         (assoc node
+                :children
+                (vec
+                 (mapcat
+                  (fn [[y row]]
+                    (loop [x 0.0
+                           remaining-children (:children row)
+                           placed-children []]
+                      (if-let [child (first remaining-children)]
+                        (recur (+ x (double (:width child)))
+                               (rest remaining-children)
+                               (conj placed-children
+                                     (placing/place-child child
+                                                          x
+                                                          y
+                                                          (:width child)
+                                                          (:height row))))
+                        placed-children)))
+                  row-positions)))))}))
+
+(deftest test-content-flow-fits-contents
+  (with-bindings (application/create-event-handling-state)
+    (let [child (fn [width]
+                  {:get-size (fn [_node _available-width _available-height]
+                               {:width width :height 10})})
+          flow-node (content-flow (child 20) (child 30))
+          measured (layout/measure flow-node 10000 10000)]
+      (is (= 50.0 (:width measured)))
+      (is (= 10.0 (:height measured))))))
 
 (defn- label-content
   "Builds the scene graph of a var label from the values computed for it."
@@ -3032,32 +3125,42 @@
    (label-content state-atom var color label-values
                   label-mouse-event-handler))
   ([state-atom var color
-    {:keys [name-line namespace-line tags tag-colors tag-var-counts show-tags?]}
+    {:keys [name-line namespace-line tags tag-colors tag-var-counts show-tags?
+            selected?]}
     event-handler]
    (let [mouse-event-handler (fn [node event]
                                (event-handler state-atom var node event))
          label-text (fn [string font]
                       (assoc (chip/lazy-static-text string color font)
                              :mouse-event-handler mouse-event-handler
-                             :can-gain-focus? true))]
-     (assoc (layouts/with-margins 10 0 0 10
-              (layouts/vertically-2 {}
-                                    (label-text name-line
-                                                (spring-graph-font))
-                                    (when namespace-line
-                                      (label-text namespace-line
-                                                  (small-spring-graph-font)))
-                                    (when (and show-tags?
-                                               (seq tags))
-                                      (apply layouts/flow
-                                             (map (fn [tag-definition]
-                                                    [tag/create-graph-chip
-                                                     state-atom
-                                                     tag-definition
-                                                     (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
-                                                     (small-spring-graph-font)
-                                                     tag-var-counts])
-                                                  tags)))))
+                             :can-gain-focus? true))
+         label-body (layouts/with-margins 10 0 0 10
+                      (layouts/vertically-2 {}
+                                            (label-text name-line
+                                                        (spring-graph-font))
+                                            (when namespace-line
+                                              (label-text namespace-line
+                                                          (small-spring-graph-font)))
+                                            (when (and show-tags?
+                                                       (seq tags))
+                                              (apply content-flow
+                                                     (map (fn [tag-definition]
+                                                            [tag/create-graph-chip
+                                                             state-atom
+                                                             tag-definition
+                                                             (get tag-colors (:id tag-definition) [0.5 0.5 0.5])
+                                                             (small-spring-graph-font)
+                                                             tag-var-counts])
+                                                          tags)))))]
+     (assoc (if selected?
+              (layouts/box selected-label-box-margin
+                           (visuals/rectangle-2
+                            :fill-color selected-label-box-fill-color
+                            :draw-color selected-label-box-border-color
+                            :line-width selected-label-box-line-width
+                            :corner-arc-radius selected-label-box-corner-arc-radius)
+                           label-body)
+              label-body)
             :local-id var))))
 
 (deftest test-label-text-does-not-wrap
@@ -3101,6 +3204,43 @@
                                           {1 1}))))]
     (is (= 1 (tag-graph-chip-count (label-node-for true))))
     (is (= 0 (tag-graph-chip-count (label-node-for false))))))
+
+(deftest test-selected-var-label-has-a-white-bounding-box-around-its-tags
+  (let [var ["example.a" "x"]
+        tag-definition {:id 1 :label "layout"}
+        state {:show-var-tags? true
+               :tag-associations {var #{1}}
+               :selected-index 0
+               :selected-var var
+               :version 0}
+        label-node-for (fn [selected?]
+                         (label-content
+                          (dependable-atom/atom state)
+                          var
+                          [1.0 1.0 1.0]
+                          (label-values state
+                                        var
+                                        [tag-definition]
+                                        {1 [0.5 0.5 0.5]}
+                                        {1 1}
+                                        selected?)))]
+    (testing "the selected label is wrapped in a white box with a 20% background"
+      (let [label-node (label-node-for true)
+            [background inner] (:children label-node)]
+        (is (= :fungl.layouts/box (:type label-node)))
+        (is (= [1.0 1.0 1.0 0.2] (:fill-color background)))
+        (is (= [1.0 1.0 1.0 1.0] (:draw-color background)))
+        (is (= selected-label-box-line-width (:line-width background)))
+        (testing "tags are inside the bounding box"
+          (is (= 1 (tag-graph-chip-count inner))))
+        (with-bindings (application/create-event-handling-state)
+          (testing "the box width fits the content instead of the available width"
+            (let [compiled (view-compiler/compile-view-calls label-node)]
+              (is (= 202.0 (:width (layout/measure compiled 10000 10000)))))))))
+    (testing "an unselected label has no bounding box"
+      (let [label-node (label-node-for false)]
+        (is (not= :fungl.layouts/box (:type label-node)))
+        (is (= 1 (tag-graph-chip-count label-node)))))))
 
 (defn- create-label-node
   ([state-atom var color label-values]
@@ -3706,7 +3846,8 @@
                                                                 (tags-of-var tags
                                                                              (get tag-associations var #{}))
                                                                 tag-colors-by-id
-                                                                tag-var-counts)]}))
+                                                                tag-var-counts
+                                                                (= node-index selected-index))]}))
                                       label-node-indices)
             group-label-children (mapv (fn [[group-key label-text center]]
                                          {:local-id [:group-label group-key]
@@ -5712,11 +5853,9 @@
   makes the var the active var of the cart."
   [state-atom var tags tag-colors tag-associations]
   (let [state @state-atom
-        color (if (= var (:selected-var state))
-                selected-label-color
-                (get (:namespace-colors state)
-                     (var-namespace var)
-                     [1.0 1.0 1.0]))
+        color (get (:namespace-colors state)
+                   (var-namespace var)
+                   [1.0 1.0 1.0])
         tag-var-counts (tag/tag-var-counts tag-associations)]
     {:local-id [:cart-entry var]
      ;; The whole row can be clicked, not only the text of the label.
@@ -5730,7 +5869,8 @@
                                             (tags-of-var tags
                                                          (get tag-associations var #{}))
                                             tag-colors
-                                            tag-var-counts)
+                                            tag-var-counts
+                                            (= var (:selected-var state)))
                               cart-label-mouse-event-handler)}))
 
 (deftest test-cart-entry-activates-the-var
