@@ -5630,6 +5630,59 @@
     (is (= :stop ((:mouse-event-handler button) button {:type :mouse-clicked})))
     (is (false? (:show-only-cart? @state-atom)))))
 
+(def ^:private cart-pane-gap 10)
+
+(defn- cart-panes
+  "Returns a layout that places the cart var list and the source code next to
+  each other. Both panes fill the height available to the layout, so their
+  scroll panes know the height that is actually visible."
+  [var-list source-code]
+  {:type ::cart-panes
+   :children [var-list source-code]
+   :get-size (fn [_node available-width available-height]
+               {:width available-width
+                :height available-height})
+   :available-area-for-children
+   (fn [_node available-width available-height]
+     (let [half-width (max 1 (quot (long available-width) 2))
+           source-left (+ half-width cart-pane-gap)
+           source-width (max 1 (- (long available-width) source-left))]
+       [{:available-width half-width
+         :available-height available-height}
+        {:available-width source-width
+         :available-height available-height}]))
+   :make-layout
+   (fn [node]
+     (let [width (long (or (:width node) 0))
+           height (max 0 (or (:height node) 0))
+           half-width (max 1 (quot width 2))
+           source-left (+ half-width cart-pane-gap)
+           source-width (max 1 (- width source-left))]
+       (update node :children
+               (fn [[var-list source-code]]
+                 [(placing/place-child var-list
+                                       0
+                                       0
+                                       half-width
+                                       height)
+                  (placing/place-child source-code
+                                       source-left
+                                       0
+                                       source-width
+                                       height)]))))})
+
+(deftest test-cart-panes-fill-the-available-height
+  (with-bindings (view-compiler/state-bindings)
+    (let [panes (cart-panes {:width 100 :height 20}
+                            {:width 100 :height 20})
+          laid-out ((:make-layout panes)
+                    (assoc panes :width 600 :height 180))
+          [var-list source-code] (:children laid-out)]
+      (is (= [0 0 300 180]
+             ((juxt :x :y :width :height) var-list)))
+      (is (= [310 0 290 180]
+             ((juxt :x :y :width :height) source-code))))))
+
 (defn- cart-tab-content
   "Returns the contents of the cart tab: the vars in the cart shown like the
   labels in the graph, with the name, the namespace and the tags, and the source
@@ -5640,29 +5693,110 @@
   (let [state @state-atom
         tags (:tags state)
         tag-colors (tag/tag-colors tags)
-        tag-associations (:tag-associations state)
-        half-width (max 1 (quot (long (:canvas-width state 1000)) 2))
-        content-height (tab-content-maximum-height state)]
-    (layouts/vertically-2
-     {}
+        tag-associations (:tag-associations state)]
+    (layouts/fill
+     :down
      (layouts/flow (show-only-cart-button state-atom font))
-     (layouts/horizontally-2
-      {}
-      (layouts/with-maximum-size
-        half-width
-        content-height
-        (source-scroll-view
-         (cart-scroll-state-atom state)
-         (layouts/vertically-2
-          {}
-          (map (fn [var]
-                 [cart-entry state-atom var tags tag-colors tag-associations])
-               (sort-by (juxt first second) (:cart state))))))
-      (layouts/with-margins 0 0 0 10
-        (layouts/with-maximum-size
-          (- half-width 10)
-          content-height
-          (source-code-content state-atom font)))))))
+     (cart-panes
+      (fill-available-area
+       (source-scroll-view
+        (cart-scroll-state-atom state)
+        (layouts/vertically-2
+         {}
+         (map (fn [var]
+                [cart-entry state-atom var tags tag-colors tag-associations])
+              (sort-by (juxt first second) (:cart state))))))
+      (source-code-content state-atom font)))))
+
+(deftest test-cart-scroll-views-reach-the-bottom-when-the-panel-is-narrow
+  (doseq [[canvas-width panel-height] [[900 350]
+                                       [1000 250]]]
+    (testing (str "canvas width " canvas-width " and panel height "
+                  panel-height)
+      (let [cart-vars (mapv (fn [index]
+                              [(str "example.ns" (mod index 5))
+                               (str "var-" index)])
+                            (range 20))
+            selected-var (first cart-vars)
+            source (apply str (interpose "\n"
+                                         (map (fn [line-number]
+                                                (str "source line " line-number))
+                                              (range 100))))
+            state-atom (dependable-atom/atom
+                        {:vars cart-vars
+                         :cart cart-vars
+                         :selected-var selected-var
+                         :selected-index 0
+                         :tags []
+                         :tag-associations {}
+                         :namespace-colors {}
+                         :canvas-width canvas-width
+                         :canvas-height 700
+                         :active-tab :cart
+                         :filter-panel-hidden? false
+                         :filter-panel-height panel-height
+                         :chip-selections {}
+                         :source-scroll-state-atom
+                         (dependable-atom/atom {:x 0 :y 0})
+                         :cart-scroll-state-atom
+                         (dependable-atom/atom {:x 0 :y 0})
+                         :version 0})
+            layout-panel (fn []
+                           (with-bindings
+                             (application/create-event-handling-state)
+                             (layout/layout-scene-graph
+                              (view-compiler/compile-view-calls
+                               (tabbed-panel state-atom))
+                              canvas-width
+                              700)))]
+        (with-redefs [source-by-var {selected-var source}]
+          (let [laid-out (layout-panel)
+                clips (->> (scene-graph/flatten laid-out)
+                           (filter #(= :clip (:type %)))
+                           (sort-by :x)
+                           vec)]
+            (is (= 2 (count clips)))
+            (is (every? (fn [clip]
+                          (and (pos? (:height clip))
+                               (<= (+ (:y clip) (:height clip)) 700)))
+                        clips))
+            (doseq [[clip scroll-state-atom]
+                    [[(first clips) (:cart-scroll-state-atom @state-atom)]
+                     [(second clips) (:source-scroll-state-atom @state-atom)]]]
+              (is (= :stop
+                     ((:mouse-event-handler clip)
+                      clip
+                      {:type :mouse-wheel-rotated
+                       :handling-phase :going-down
+                       :precise-wheel-rotation 10000}))))
+            (let [relaid-out (layout-panel)
+                  relaid-nodes (scene-graph/flatten relaid-out)
+                  relaid-clips (->> relaid-nodes
+                                    (filter #(= :clip (:type %)))
+                                    (sort-by :x)
+                                    vec)
+                  entry-bottoms (->> relaid-nodes
+                                     (filter #(and (vector? (:local-id %))
+                                                   (= :cart-entry
+                                                      (first (:local-id %)))))
+                                     (map #(+ (:y %) (:height %))))
+                  source-line-bottoms (->> relaid-nodes
+                                           (filter #(and (= :flow-gl.gui.visuals/text-area
+                                                            (:type %))
+                                                         (string/starts-with?
+                                                          (str (:string %))
+                                                          "source line")))
+                                           (map #(+ (:y %) (:height %))))
+                  left-clip-bottom (+ (:y (first relaid-clips))
+                                      (:height (first relaid-clips)))
+                  right-clip-bottom (+ (:y (second relaid-clips))
+                                       (:height (second relaid-clips)))]
+              (is (< (Math/abs (- (apply max entry-bottoms)
+                                  left-clip-bottom))
+                     0.01))
+              (is (< (Math/abs (- (apply max source-line-bottoms)
+                                  right-clip-bottom))
+                     0.01)))))))))
 
 (deftest test-cart-tab-lists-the-cart-vars
   (let [cart-vars [["example.b" "b"] ["example.a" "z"] ["example.a" "a"]]
