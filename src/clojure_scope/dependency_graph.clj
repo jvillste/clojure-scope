@@ -3524,14 +3524,22 @@
 
 (def ^:private group-label-nodes-atom (atom {}))
 
+(def ^:private group-label-background-color [0.0 0.0 0.0 0.7])
+(def ^:private group-label-box-margin 5)
+(def ^:private group-label-corner-arc-radius 20)
+
 (defn- group-label-node
-  "Returns the text node of a group label. The node is cached by its content so
-  that the same node object is used while the label stays the same, which lets
-  the view compiler reuse the measured text."
+  "Returns the text node of a group label with a black background box. The node
+  is cached by its content so that the same node object is used while the label
+  stays the same, which lets the view compiler reuse the measured text."
   [label-text color]
   (let [key [label-text color (long @font-size-atom)]]
     (or (get @group-label-nodes-atom key)
-        (let [node (spring-graph-text label-text {:color color})]
+        (let [node (layouts/box group-label-box-margin
+                                (visuals/rectangle-2
+                                 :fill-color group-label-background-color
+                                 :corner-arc-radius group-label-corner-arc-radius)
+                                (spring-graph-text label-text {:color color}))]
           (swap! group-label-nodes-atom assoc key node)
           node))))
 
@@ -3543,6 +3551,16 @@
                       (group-label-node "example.a" [1.0 1.0 1.0])))
       (finally
         (reset! font-size-atom previous-font-size)))))
+
+(deftest test-group-label-node-has-a-black-background
+  (let [node (group-label-node "example.a" [1.0 1.0 1.0])
+        [background text-node] (:children node)]
+    (is (= :fungl.layouts/box (:type node)))
+    (is (= group-label-box-margin (:margin node)))
+    (is (= group-label-background-color (:fill-color background)))
+    (is (= 0.7 (nth (:fill-color background) 3)))
+    (is (= group-label-corner-arc-radius (:corner-arc-radius background)))
+    (is (= "example.a" (:string text-node)))))
 
 (defn- group-center-entries
   "Returns [group-key [x y]] pairs of the middle point of the positions of the
