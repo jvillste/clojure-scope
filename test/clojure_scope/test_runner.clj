@@ -9,6 +9,7 @@
             [clojure-scope.crossing-minimization]
             [clojure-scope.dependency-graph]
             [clojure-scope.namespace-filter]
+            [clojure-scope.neighbours]
             [clojure-scope.state]
             [clojure-scope.tag]
             [clojure-scope.text-editor]
@@ -29,6 +30,7 @@
                                              'clojure-scope.core
                                              'clojure-scope.dependency-graph
                                              'clojure-scope.namespace-filter
+                                             'clojure-scope.neighbours
                                              'clojure-scope.state
                                              'clojure-scope.tag
                                              'clojure-scope.text-editor

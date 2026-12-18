@@ -9,6 +9,7 @@
    [clojure-scope.core :as clojure-scope]
    [clojure-scope.group-layout :as group-layout]
    [clojure-scope.namespace-filter :as namespace-filter]
+   [clojure-scope.neighbours :as neighbours]
    [clojure-scope.state :as state]
    [clojure-scope.tag :as tag]
    [clojure-scope.ui :as ui]
@@ -835,7 +836,7 @@
 (def ^:private selected-label-box-corner-arc-radius 20)
 (def ^:private selected-var-tab-ids
   "The tabs that show the selected var."
-  #{:tags})
+  #{:tags :neighbours})
 (def ^:private cart-node-color (Color. 255 255 255))
 (def ^:private cart-label-color [1.0 1.0 1.0])
 
@@ -1073,15 +1074,19 @@
                                     :cart [:a :c :missing]})))
   (is (= #{} (cart-node-indices {:vars [:a :b :c]}))))
 
+(defn- var-label-color
+  "Returns the color of the label of the var."
+  [state var]
+  (if (contains? (set (:cart state)) var)
+    cart-label-color
+    (get (:namespace-colors state)
+         (var-namespace var)
+         [1.0 1.0 1.0])))
+
 (defn- node-label-color
   "Returns the color of the label of the node."
   [state node-index]
-  (let [var (nth (:vars state) node-index)]
-    (if (contains? (set (:cart state)) var)
-      cart-label-color
-      (get (:namespace-colors state)
-           (var-namespace var)
-           [1.0 1.0 1.0]))))
+  (var-label-color state (nth (:vars state) node-index)))
 
 (deftest test-node-label-color
   (let [state {:vars [["example.a" "x"] ["example.b" "y"]]
@@ -3338,6 +3343,24 @@
                    label-values
                    event-handler)]))
 
+(defn- neighbour-label
+  "Returns the var label component that is used in the graph for a var."
+  [state-atom var]
+  (let [state @state-atom
+        tags (:tags state)
+        tag-associations (:tag-associations state)]
+    (label-content state-atom
+                   var
+                   (var-label-color state var)
+                   (label-values state
+                                 var
+                                 (tags-of-var tags
+                                              (get tag-associations var #{}))
+                                 (tag/tag-colors tags)
+                                 (tag/tag-var-counts tag-associations)
+                                 (= var (:selected-var state)))
+                   label-mouse-event-handler)))
+
 (deftest test-label-node-renders-through-the-async-renderer-component
   (let [state-atom (dependable-atom/atom {:selected-index nil
                                           :selected-var nil
@@ -4453,11 +4476,12 @@
    {:id :filters :label "filters"}
    {:id :cart :label "cart"}
    {:id :tags :label "tags"}
+   {:id :neighbours :label "neighbours"}
    {:id :visualization :label "visualization"}])
 
 (defn- available-tabs
-  "Returns the tabs that are shown. The tags tab is shown only when a var is
-  selected."
+  "Returns the tabs that are shown. The tags and neighbours tabs are shown only
+  when a var is selected."
   [state]
   (filterv (fn [tab]
              (or (not (contains? selected-var-tab-ids (:id tab)))
@@ -4533,7 +4557,7 @@
 (deftest test-available-tabs
   (is (= [:group-layout :filters :cart :visualization]
          (mapv :id (available-tabs {}))))
-  (is (= [:group-layout :filters :cart :tags :visualization]
+  (is (= [:group-layout :filters :cart :tags :neighbours :visualization]
          (mapv :id (available-tabs {:selected-var ["example.a" "x"]})))))
 
 (deftest test-clear-tab-button-clears-the-chips-of-the-tab
@@ -5631,6 +5655,13 @@
      :tags
      [tag/tag-list state-atom font]]
 
+    :neighbours
+    {:local-id :neighbours-content
+     :node [neighbours/neighbours-tab-content
+            state-atom
+            neighbour-label
+            font]}
+
     :visualization
     {:local-id :visualization-content
      :node [visualization-tab-content state-atom font]}
@@ -5915,7 +5946,7 @@
                                        (= :tab (first local-id)))
                               node))
                           placed-nodes-by-local-id)]
-      (is (= 5 (count tab-nodes)))
+      (is (= 6 (count tab-nodes)))
       (is (every? (fn [tab-node]
                     (or (not= (:y tab-node) (:y clear-button))
                         (<= (+ (:x tab-node) (:width tab-node))
@@ -6010,7 +6041,7 @@
                                    (small-spring-graph-font)))]
     (is (= #{:group-layout :filters :cart :visualization}
            (tab-view-calls (panel-for {}))))
-    (is (= #{:group-layout :filters :cart :tags :visualization}
+    (is (= #{:group-layout :filters :cart :tags :neighbours :visualization}
            (tab-view-calls (panel-for {:selected-var ["example.a" "x"]}))))
     (testing "the cart content is shown only in the cart tab"
       (let [content-shown? (fn [content view-function]
@@ -6302,8 +6333,8 @@
       (source-code-content state-atom font)))))
 
 (deftest test-cart-scroll-views-reach-the-bottom-when-the-panel-is-narrow
-  (doseq [[canvas-width panel-height] [[900 350]
-                                       [1000 250]]]
+  (doseq [[canvas-width panel-height] [[900 450]
+                                       [1000 350]]]
     (testing (str "canvas width " canvas-width " and panel height "
                   panel-height)
       (let [cart-vars (mapv (fn [index]
@@ -6390,6 +6421,50 @@
               (is (< (Math/abs (- (apply max source-line-bottoms)
                                   right-clip-bottom))
                      0.01)))))))))
+
+(deftest test-neighbours-tab-shows-the-referring-selected-and-referred-vars
+  (with-bindings (application/create-event-handling-state)
+    (let [selected ["example.a" "selected"]
+          referring ["example.b" "caller"]
+          referred ["example.c" "callee"]
+          state-atom (dependable-atom/atom
+                      {:canvas-height 700
+                       :canvas-width 1000
+                       :tags []
+                       :tag-associations {}
+                       :vars [selected referring referred]
+                       :namespace-colors {"example.a" [1.0 0.0 0.0]
+                                          "example.b" [0.0 1.0 0.0]
+                                          "example.c" [0.0 0.0 1.0]}
+                       :var-metadata {}
+                       :active-tab :neighbours
+                       :selected-var selected
+                       :selected-index 0
+                       :cart []
+                       :dependents-by-var {selected [referring]}
+                       :dependencies-by-var {selected [referred]}
+                       :show-var-tags? false
+                       :filter-panel-hidden? false
+                       :version 0})
+          laid-out (layout/layout-scene-graph
+                    (view-compiler/compile-view-calls
+                     (tabbed-panel state-atom))
+                    1000
+                    700)
+          nodes-by-local-id (into {}
+                                  (keep (fn [node]
+                                          (when-let [local-id (:local-id node)]
+                                            [local-id node])))
+                                  (scene-graph/flatten laid-out))
+          referring-node (get nodes-by-local-id referring)
+          selected-node (get nodes-by-local-id selected)
+          referred-node (get nodes-by-local-id referred)]
+      (is (some? (get nodes-by-local-id [:tab :neighbours])))
+      (is (some? referring-node))
+      (is (some? selected-node))
+      (is (some? referred-node))
+      (is (< (:x referring-node) (:x selected-node)))
+      (is (< (:x selected-node) (:x referred-node))))))
 
 (deftest test-cart-tab-lists-the-cart-vars
   (let [cart-vars [["example.b" "b"] ["example.a" "z"] ["example.a" "a"]]
@@ -6754,6 +6829,9 @@
                               {:group-layout (dependable-atom/atom {:x 0 :y 0})
                                :filters (dependable-atom/atom {:x 0 :y 0})
                                :tags (dependable-atom/atom {:x 0 :y 0})}
+                              :neighbours-scroll-state-atoms
+                              {:referring (dependable-atom/atom {:x 0 :y 0})
+                               :referred (dependable-atom/atom {:x 0 :y 0})}
                               :filter-panel-height-dragging? false
                               :last-window-width initial-viewport-width
                               :last-window-height initial-viewport-height
