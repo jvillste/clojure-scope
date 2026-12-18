@@ -423,7 +423,7 @@
          filter-panel-height
          set-filter-panel-height! set-filter-panel-height-dragging!
          panel-height-at-event event-y-coordinate
-         group-bounding-boxes source-code-for-var)
+         group-bounding-boxes source-code-for-var focus-graph!)
 
 (def ^:private keyboard-shortcuts
   "The keyboard shortcuts of the graph view. The handlers and the button labels
@@ -763,6 +763,7 @@
       (and (= :mouse-clicked (:type event))
            (not= :going-down (:handling-phase event)))
       (do
+        (focus-graph!)
         (clear-var-selection! state-atom)
         :stop)
 
@@ -2627,6 +2628,7 @@
            (not= :going-down (:handling-phase event)))
     (let [state @state-atom
           node-index (node-index-at-event state visible-node-indices event)]
+      (focus-graph!)
       (cond
         (nil? node-index)
         (clear-var-selection! state-atom)
@@ -2862,10 +2864,11 @@
   ;; that a panel drawn on top of the graph gets the click instead.
   (let [clicked? (and (= :mouse-clicked (:type event))
                       (not= :going-down (:handling-phase event)))]
-    (when (and clicked?
-               (some? (var-index @state-atom var)))
-      (when-not (handle-var-click! state-atom var event)
-        (select-var! state-atom var)))
+    (when clicked?
+      (when (some? (var-index @state-atom var))
+        (when-not (handle-var-click! state-atom var event)
+          (select-var! state-atom var)))
+      (focus-graph!))
     (if clicked?
       :stop
       event)))
@@ -4701,10 +4704,11 @@
     (is (= 0 (:selected-index (var-search @state-atom))))))
 
 (defn- add-var-search-var!
-  "Adds the var to the cart and clears the search."
+  "Adds the var to the cart, clears the search and moves focus to the graph."
   [state-atom var]
   (add-cart-vars! state-atom [var] var)
-  (clear-var-search! state-atom))
+  (clear-var-search! state-atom)
+  (focus-graph!))
 
 (deftest test-add-var-search-var
   (let [state-atom (dependable-atom/atom {:vars [["example.a" "one"]]
@@ -4877,6 +4881,60 @@
       (is (= "" (:text (var-search @state-atom))))
       (is (= [:graph] (:focused-node-id @keyboard/state-atom))))))
 
+(deftest test-graph-clicks-move-focus-to-the-graph
+  (letfn [(with-search-focused [function]
+            (with-bindings (keyboard/state-bindings)
+              (let [graph-node {:type :spring-view
+                                :id [:graph]
+                                :can-gain-focus? true}
+                    search-node {:type :text-area
+                                 :id [:search]
+                                 :can-gain-focus? true}
+                    scene-graph {:id []
+                                 :children [graph-node search-node]}]
+                (swap! keyboard/state-atom assoc :scene-graph scene-graph
+                       :focused-node-id [:search]
+                       :focused-node search-node
+                       :focused-handler nil)
+                (function)
+                (is (= [:graph] (:focused-node-id @keyboard/state-atom))))))]
+    (testing "clicking the graph background"
+      (with-search-focused
+        (fn []
+          (spring-view-mouse-event-handler
+           (dependable-atom/atom {:vars []
+                                  :selected-index nil
+                                  :cart []
+                                  :version 0})
+           nil
+           {:type :mouse-clicked
+            :handling-phase :on-target}))))
+    (testing "clicking a graph node"
+      (with-search-focused
+        (fn []
+          (graph-mouse-event-handler
+           (dependable-atom/atom {:vars []
+                                  :selected-index nil
+                                  :cart []
+                                  :version 0})
+           #{}
+           nil
+           {:type :mouse-clicked
+            :handling-phase :on-target}))))
+    (testing "clicking a graph label"
+      (with-search-focused
+        (fn []
+          (label-mouse-event-handler
+           (dependable-atom/atom {:vars [:a]
+                                  :selected-index nil
+                                  :selected-var nil
+                                  :cart []
+                                  :version 0})
+           :a
+           nil
+           {:type :mouse-clicked
+            :handling-phase :on-target}))))))
+
 (def ^:private search-box-border-color [0.55 0.55 0.6 1.0])
 (def ^:private search-box-border-line-width 2)
 (def ^:private search-box-width 200)
@@ -5032,6 +5090,54 @@
                   {:type :mouse-clicked})))
     (is (= [["example.a" "alpha"]] (:cart @state-atom)))
     (is (= "" (:text (var-search @state-atom))))))
+
+(deftest test-selecting-a-search-result-moves-focus-to-the-graph
+  (letfn [(with-search-focused [function]
+            (with-bindings (keyboard/state-bindings)
+              (let [graph-node {:type :spring-view
+                                :id [:graph]
+                                :can-gain-focus? true}
+                    search-node {:type :text-area
+                                 :id [:search]
+                                 :can-gain-focus? true}
+                    scene-graph {:id []
+                                 :children [graph-node search-node]}]
+                (swap! keyboard/state-atom assoc :scene-graph scene-graph
+                       :focused-node-id [:search]
+                       :focused-node search-node
+                       :focused-handler nil)
+                (function)
+                (is (= [:graph] (:focused-node-id @keyboard/state-atom))))))]
+    (testing "clicking a suggestion"
+      (with-search-focused
+        (fn []
+          (let [var ["example.a" "alpha"]
+                state-atom (dependable-atom/atom
+                            {:vars [var]
+                             :var-search {:text "alpha"
+                                          :selected-index 0}
+                             :cart []
+                             :selected-index nil
+                             :version 0})]
+            (search-suggestion-mouse-event-handler
+             state-atom var nil {:type :mouse-clicked})))))
+    (testing "pressing enter on a suggestion"
+      (with-search-focused
+        (fn []
+          (let [var ["example.a" "alpha"]
+                state-atom (dependable-atom/atom
+                            {:vars [var]
+                             :var-search {:text "alpha"
+                                          :selected-index 0}
+                             :cart []
+                             :selected-index nil
+                             :version 0})]
+            (search-box-keyboard-event-handler
+             state-atom
+             nil
+             {:type :key-pressed
+              :key :enter
+              :phase :descent})))))))
 
 (defn- search-dropdown
   "Returns the dropdown that lists the vars matching the search text, or nil
