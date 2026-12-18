@@ -830,6 +830,7 @@
 (def ^:private selected-node-color (Color. 255 210 80))
 (def ^:private selected-label-color [1.0 0.82 0.3])
 (def ^:private selected-label-box-fill-color [1.0 1.0 1.0 0.2])
+(def ^:private cart-label-box-fill-color [1.0 1.0 1.0 0.0])
 (def ^:private selected-label-box-border-color [1.0 1.0 1.0 1.0])
 (def ^:private selected-label-box-line-width 2)
 (def ^:private selected-label-box-margin 5)
@@ -838,7 +839,6 @@
   "The tabs that show the selected var."
   #{:tags :neighbours})
 (def ^:private cart-node-color (Color. 255 255 255))
-(def ^:private cart-label-color [1.0 1.0 1.0])
 
 (defn- state-scale
   "Returns the zoom scale. It lives in the scroll-state-atom; fall back to the
@@ -1077,11 +1077,9 @@
 (defn- var-label-color
   "Returns the color of the label of the var."
   [state var]
-  (if (contains? (set (:cart state)) var)
-    cart-label-color
-    (get (:namespace-colors state)
-         (var-namespace var)
-         [1.0 1.0 1.0])))
+  (get (:namespace-colors state)
+       (var-namespace var)
+       [1.0 1.0 1.0]))
 
 (defn- node-label-color
   "Returns the color of the label of the node."
@@ -1096,8 +1094,8 @@
                                   "example.b" [0.4 0.5 0.6]}}]
     (testing "the selected var uses its namespace color"
       (is (= [0.1 0.2 0.3] (node-label-color state 0))))
-    (testing "the vars in the cart are highlighted with white"
-      (is (= cart-label-color (node-label-color state 1))))
+    (testing "the vars in the cart use their namespace color"
+      (is (= [0.4 0.5 0.6] (node-label-color state 1))))
     (testing "the other vars use the namespace color"
       (is (= [0.4 0.5 0.6]
              (node-label-color (dissoc state :cart) 1))))))
@@ -3090,15 +3088,18 @@
   the label node so that creating the node does not depend on the whole
   state atom."
   ([state var var-tags tag-colors tag-var-counts]
-   (label-values state var var-tags tag-colors tag-var-counts false))
+   (label-values state var var-tags tag-colors tag-var-counts false false))
   ([state var var-tags tag-colors tag-var-counts selected?]
+   (label-values state var var-tags tag-colors tag-var-counts selected? false))
+  ([state var var-tags tag-colors tag-var-counts selected? cart?]
    {:name-line (var-name-line state var)
     :namespace-line (var-namespace-line state var)
     :tags var-tags
     :tag-colors tag-colors
     :tag-var-counts tag-var-counts
     :show-tags? (visualization-flag state :show-var-tags?)
-    :selected? selected?}))
+    :selected? selected?
+    :cart? cart?}))
 
 (deftest test-label-values
   (let [var ["example.a" "x"]
@@ -3116,7 +3117,8 @@
     (is (= {1 [0.1 0.2 0.3]} (:tag-colors values)))
     (is (= {1 2} (:tag-var-counts values)))
     (is (false? (:show-tags? values)))
-    (is (false? (:selected? values)))))
+    (is (false? (:selected? values)))
+    (is (false? (:cart? values)))))
 
 (defn- content-flow-rows
   "Returns the rows of the children wrapped to the maximum width. Every row is
@@ -3215,7 +3217,7 @@
                   label-mouse-event-handler))
   ([state-atom var color
     {:keys [name-line namespace-line tags tag-colors tag-var-counts show-tags?
-            selected?]}
+            selected? cart?]}
     event-handler]
    (let [mouse-event-handler (fn [node event]
                                (event-handler state-atom var node event))
@@ -3241,10 +3243,12 @@
                                                              (small-spring-graph-font)
                                                              tag-var-counts])
                                                           tags)))))]
-     (assoc (if selected?
+     (assoc (if (or selected? cart?)
               (layouts/box selected-label-box-margin
                            (visuals/rectangle-2
-                            :fill-color selected-label-box-fill-color
+                            :fill-color (if selected?
+                                          selected-label-box-fill-color
+                                          cart-label-box-fill-color)
                             :draw-color selected-label-box-border-color
                             :line-width selected-label-box-line-width
                             :corner-arc-radius selected-label-box-corner-arc-radius)
@@ -3358,8 +3362,34 @@
                                               (get tag-associations var #{}))
                                  (tag/tag-colors tags)
                                  (tag/tag-var-counts tag-associations)
-                                 (= var (:selected-var state)))
+                                 (= var (:selected-var state))
+                                 (contains? (set (:cart state)) var))
                    label-mouse-event-handler)))
+
+(deftest test-cart-var-label-has-a-bounding-box-with-namespace-color
+  (let [var ["example.a" "x"]
+        namespace-color [0.2 0.4 0.6]
+        state {:vars [var]
+               :cart [var]
+               :namespace-colors {"example.a" namespace-color}
+               :selected-index nil
+               :selected-var nil
+               :version 0}
+        state-atom (dependable-atom/atom state)
+        label-node (label-content
+                    state-atom
+                    var
+                    (node-label-color state 0)
+                    (label-values state var [] {} {} false true))]
+    (is (= namespace-color (node-label-color state 0)))
+    (is (= :fungl.layouts/box (:type label-node)))
+    (let [[background _] (:children label-node)
+          text-node (first (filter #(= :flow-gl.gui.visuals/text-area (:type %))
+                                   (tree-seq coll? seq label-node)))]
+      (is (= cart-label-box-fill-color (:fill-color background)))
+      (is (= 0.0 (nth (:fill-color background) 3)))
+      (is (= selected-label-box-border-color (:draw-color background)))
+      (is (= namespace-color (:color text-node))))))
 
 (deftest test-label-node-renders-through-the-async-renderer-component
   (let [state-atom (dependable-atom/atom {:selected-index nil
@@ -3954,7 +3984,8 @@
                                                                              (get tag-associations var #{}))
                                                                 tag-colors-by-id
                                                                 tag-var-counts
-                                                                (= node-index selected-index))]}))
+                                                                (= node-index selected-index)
+                                                                (contains? (set (:cart state)) var))]}))
                                       label-node-indices)
             group-label-children (mapv (fn [[group-key label-text center]]
                                          {:local-id [:group-label group-key]
