@@ -4955,20 +4955,21 @@
                                                                    var
                                                                    nil
                                                                    event))
-     :node (create-label-node state-atom
-                              var
-                              (if selected?
-                                selected-label-color
-                                (get (:namespace-colors state)
-                                     (var-namespace var)
-                                     [1.0 1.0 1.0]))
-                              (label-values state
-                                            var
-                                            (tags-of-var tags
-                                                         (get tag-associations var #{}))
-                                            tag-colors
-                                            tag-var-counts)
-                              search-suggestion-mouse-event-handler)}))
+     :node (dissoc (label-content state-atom
+                                  var
+                                  (if selected?
+                                    selected-label-color
+                                    (get (:namespace-colors state)
+                                         (var-namespace var)
+                                         [1.0 1.0 1.0]))
+                                  (label-values state
+                                                var
+                                                (tags-of-var tags
+                                                             (get tag-associations var #{}))
+                                                tag-colors
+                                                tag-var-counts)
+                                  search-suggestion-mouse-event-handler)
+                   :local-id)}))
 
 (deftest test-search-suggestion-adds-the-var-to-the-cart
   (let [state-atom (dependable-atom/atom {:vars [["example.a" "alpha"]]
@@ -4982,7 +4983,8 @@
         suggestion (search-suggestion state-atom ["example.a" "alpha"] 0)]
     (is (= [:search-suggestion ["example.a" "alpha"]]
            (:local-id suggestion)))
-    (is (= async-renderer/async-renderer (first (:node suggestion))))
+    (is (map? (:node suggestion)))
+    (is (contains? (:node suggestion) :children))
     (is (= :stop ((:mouse-event-handler suggestion)
                   suggestion
                   {:type :mouse-clicked})))
@@ -5941,17 +5943,18 @@
      ;; The whole row can be clicked, not only the text of the label.
      :mouse-event-handler (fn [_node event]
                             (cart-label-mouse-event-handler state-atom var nil event))
-     :node (create-label-node state-atom
-                              var
-                              color
-                              (label-values state
-                                            var
-                                            (tags-of-var tags
-                                                         (get tag-associations var #{}))
-                                            tag-colors
-                                            tag-var-counts
-                                            (= var (:selected-var state)))
-                              cart-label-mouse-event-handler)}))
+     :node (dissoc (label-content state-atom
+                                  var
+                                  color
+                                  (label-values state
+                                                var
+                                                (tags-of-var tags
+                                                             (get tag-associations var #{}))
+                                                tag-colors
+                                                tag-var-counts
+                                                (= var (:selected-var state)))
+                                  cart-label-mouse-event-handler)
+                   :local-id)}))
 
 (deftest test-cart-entry-activates-the-var
   (let [state-atom (dependable-atom/atom {:vars [["example.a" "x"] ["example.a" "y"]]
@@ -5962,7 +5965,8 @@
                                           :version 0})
         entry (cart-entry state-atom ["example.a" "y"] [] {} {})]
     (is (= [:cart-entry ["example.a" "y"]] (:local-id entry)))
-    (is (= async-renderer/async-renderer (first (:node entry))))
+    (is (map? (:node entry)))
+    (is (contains? (:node entry) :children))
     (is (= :stop (cart-label-mouse-event-handler state-atom
                                                  ["example.a" "y"]
                                                  nil
