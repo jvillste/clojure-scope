@@ -1453,13 +1453,19 @@
       (update :version inc)))
 
 (defn- select-var!
-  "Selects only the var. The source and tags tabs become available but the
+  "Selects the var. If the var is already in the cart, only the active var
+  changes and the cart is kept. Otherwise the cart becomes the var. The
   currently open tab is kept open."
   [state-atom var]
   (swap-state-and-reset-scrolls!
    state-atom
    (fn [state]
-     (with-cart state [var] var))))
+     (if (some #{var} (:cart state))
+       (-> state
+           (assoc :selected-var var
+                  :selected-index (var-index state var))
+           (update :version inc))
+       (with-cart state [var] var)))))
 
 (deftest test-select-var
   (let [state-atom (dependable-atom/atom {:vars [:a :b]
@@ -1473,7 +1479,23 @@
            (select-keys @state-atom [:cart
                                      :selected-var
                                      :selected-index
-                                     :active-tab])))))
+                                     :active-tab]))))
+  (testing "selecting a var already in the cart keeps the cart"
+    (let [state-atom (dependable-atom/atom {:vars [:a :b :c]
+                                            :cart [:c :a]
+                                            :selected-var :c
+                                            :selected-index 2
+                                            :active-tab :group-layout
+                                            :version 0})]
+      (select-var! state-atom :a)
+      (is (= {:cart [:c :a]
+              :selected-var :a
+              :selected-index 0
+              :active-tab :group-layout}
+             (select-keys @state-atom [:cart
+                                       :selected-var
+                                       :selected-index
+                                       :active-tab]))))))
 
 (defn- toggle-cart-var!
   "Adds the var to the cart or removes it when it is in the cart. The added
