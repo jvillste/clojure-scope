@@ -125,28 +125,25 @@
                :stop)
              event))))
 
-(def ^:private arrow-width 40)
-
 (defn- column-widths
   [available-width]
-  (let [remaining (max 3 (- (long (or available-width 0))
-                            (* 2 arrow-width)))
-        column-width (max 1 (quot remaining 3))]
+  (let [width (max 3 (long (or available-width 0)))
+        column-width (max 1 (quot width 3))]
     [column-width
      column-width
-     (max 1 (- remaining (* 2 column-width)))]))
+     (max 1 (- width (* 2 column-width)))]))
 
 (deftest test-column-widths
   (let [[left middle right] (column-widths 1000)]
     (is (pos? left))
     (is (pos? middle))
     (is (pos? right))
-    (is (= 1000 (+ left middle right (* 2 arrow-width))))))
+    (is (= 1000 (+ left middle right)))))
 
 (defn- neighbours-layout
-  [referring-node left-arrow selected-node right-arrow referred-node]
+  [referring-node selected-node referred-node]
   {:type ::neighbours-layout
-   :children [referring-node left-arrow selected-node right-arrow referred-node]
+   :children [referring-node selected-node referred-node]
    :get-size (fn [_node available-width available-height]
                {:width available-width
                 :height available-height})
@@ -155,11 +152,7 @@
      (let [[left-width middle-width right-width] (column-widths available-width)]
        [{:available-width left-width
          :available-height available-height}
-        {:available-width arrow-width
-         :available-height available-height}
         {:available-width middle-width
-         :available-height available-height}
-        {:available-width arrow-width
          :available-height available-height}
         {:available-width right-width
          :available-height available-height}]))
@@ -168,17 +161,9 @@
      (let [width (long (or (:width node) 0))
            height (or (:height node) 0)
            [left-width middle-width right-width] (column-widths width)
-           left-arrow-x left-width
-           middle-x (+ left-width arrow-width)
-           right-arrow-x (+ middle-x middle-width)
-           right-x (+ right-arrow-x arrow-width)
-           [referring-node left-arrow selected-node right-arrow referred-node]
-           (:children node)
-           centered-y (fn [child]
-                        (max 0.0
-                             (/ (- (double height)
-                                   (double (or (:height child) 0)))
-                                2.0)))]
+           middle-x left-width
+           right-x (+ left-width middle-width)
+           [referring-node selected-node referred-node] (:children node)]
        (assoc node
               :children
               [(placing/place-child referring-node
@@ -186,21 +171,11 @@
                                     0
                                     left-width
                                     height)
-               (placing/place-child left-arrow
-                                    left-arrow-x
-                                    (centered-y left-arrow)
-                                    arrow-width
-                                    (or (:height left-arrow) 0))
                (placing/place-child selected-node
                                     middle-x
                                     0
                                     middle-width
                                     height)
-               (placing/place-child right-arrow
-                                    right-arrow-x
-                                    (centered-y right-arrow)
-                                    arrow-width
-                                    (or (:height right-arrow) 0))
                (placing/place-child referred-node
                                     right-x
                                     0
@@ -246,14 +221,6 @@
     (layouts/with-margins 10 10 10 10
       (render-label state-atom selected-var)))))
 
-(defn- arrow
-  [font]
-  (visuals/static-text "->"
-                       [1.0 1.0 1.0]
-                       font
-                       Double/POSITIVE_INFINITY
-                       Double/POSITIVE_INFINITY))
-
 (defn neighbours-tab-content
   "Returns the neighbours tab content for the selected var. render-label is
   called with the state atom and a var and returns the same var label
@@ -267,9 +234,7 @@
         (neighbours-layout
          (label-column state-atom render-label referring
                        (scroll-state-atom state :referring))
-         (arrow font)
          (selected-column state-atom render-label selected-var)
-         (arrow font)
          (label-column state-atom render-label referred
                        (scroll-state-atom state :referred))))
       (layouts/with-margins 10 10 10 10
