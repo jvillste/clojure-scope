@@ -19,6 +19,7 @@
    [clojure.test :refer [deftest is testing]]
    [flow-gl.graphics.font :as font]
    [flow-gl.gui.animation :as animation]
+   [flow-gl.gui.keyboard :as keyboard]
    [flow-gl.gui.path :as path]
    [flow-gl.gui.polygon :as polygon]
    [flow-gl.gui.scene-graph :as scene-graph]
@@ -4750,6 +4751,16 @@
       (is (nil? (add-var-search-suggestion! state-atom)))
       (is (= [] (:cart @state-atom))))))
 
+(defn- focus-graph!
+  "Moves the keyboard focus to the graph view so that its shortcuts, including
+  command wheel zooming, work again."
+  []
+  (when (bound? #'keyboard/state-atom)
+    (when-let [scene-graph (:scene-graph @keyboard/state-atom)]
+      (when-let [graph-node (scene-graph/find-first #(= :spring-view (:type %))
+                                                    scene-graph)]
+        (keyboard/move-focus-2! graph-node)))))
+
 (defn- search-box-keyboard-event-handler
   "Handles the keys that move the selection in the suggestions and that add the
   selected suggestion to the cart. The handler is on the ancestor of the
@@ -4761,10 +4772,11 @@
     (let [state @state-atom
           suggestion-count (count (search-suggestions state))]
       (cond
-        (and (= :escape (:key event))
-             (not (string/blank? (:text (var-search state)))))
+        (= :escape (:key event))
         (do
-          (clear-var-search! state-atom)
+          (when (not (string/blank? (:text (var-search state))))
+            (clear-var-search! state-atom))
+          (focus-graph!)
           :stop-propagation)
 
         (and (= :down (:key event))
@@ -4834,6 +4846,36 @@
                                                  :key :a
                                                  :character "a"
                                                  :phase :descent}))))))
+
+(deftest test-escape-moves-focus-out-of-the-search-box
+  (with-bindings (keyboard/state-bindings)
+    (let [graph-node {:type :spring-view
+                      :id [:graph]
+                      :can-gain-focus? true}
+          search-node {:type :text-area
+                       :id [:search]
+                       :can-gain-focus? true}
+          scene-graph {:id []
+                       :children [graph-node search-node]}
+          state-atom (dependable-atom/atom
+                      {:vars [["example.a" "alpha"]]
+                       :var-search {:text "alpha"
+                                    :selected-index 0}
+                       :cart []
+                       :version 0})]
+      (swap! keyboard/state-atom assoc :scene-graph scene-graph
+             :focused-node-id [:search]
+             :focused-node search-node
+             :focused-handler nil)
+      (is (= :stop-propagation
+             (search-box-keyboard-event-handler
+              state-atom
+              nil
+              {:type :key-pressed
+               :key :escape
+               :phase :descent})))
+      (is (= "" (:text (var-search @state-atom))))
+      (is (= [:graph] (:focused-node-id @keyboard/state-atom))))))
 
 (def ^:private search-box-border-color [0.55 0.55 0.6 1.0])
 (def ^:private search-box-border-line-width 2)
