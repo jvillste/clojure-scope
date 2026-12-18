@@ -2,10 +2,11 @@
   "A colored, rounded chip with a label. Chips are used for showing and
   selecting tags and namespaces."
   (:require
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is testing]]
    [flow-gl.graphics.font :as font]
    [flow-gl.graphics.text :as text]
    [flow-gl.gui.visuals :as visuals]
+   [fungl.dependable-atom :as dependable-atom]
    [fungl.layout :as layout]
    [fungl.layouts :as layouts]))
 
@@ -99,24 +100,47 @@
                 (map vector selected-color unselected-color)))))
 
 (def ^:private disabled-color [0.35 0.35 0.35])
+(def ^:private pressed-background-color [0.0 0.0 0.0 1.0])
+
+(def ^:private pressed-local-id-atom
+  (dependable-atom/atom nil))
+
+(defn- wrap-button-mouse-event-handler
+  [local-id mouse-event-handler]
+  (fn [node event]
+    (let [event-type (:type event)
+          handling-phase (:handling-phase event)]
+      (when (not= :going-down handling-phase)
+        (cond
+          (= :mouse-pressed event-type)
+          (reset! pressed-local-id-atom local-id)
+
+          (and (= local-id @pressed-local-id-atom)
+               (contains? #{:mouse-released :mouse-clicked :mouse-left} event-type))
+          (reset! pressed-local-id-atom nil))))
+    (mouse-event-handler node event)))
 
 (defn node
   "Returns a chip with the given local id, color and child. A selected chip is
-  drawn with a border and a disabled chip is drawn with a gray background."
+  drawn with a border and a disabled chip is drawn with a gray background. The
+  background is black while the mouse button is pressed on the chip."
   ([local-id color selected? child mouse-event-handler]
    (node local-id color selected? false child mouse-event-handler))
   ([local-id color selected? disabled? child mouse-event-handler]
-   (assoc (layouts/with-margin outer-margin
-            (layouts/box margin
-                         (visuals/rectangle-2 :fill-color (if disabled?
-                                                            disabled-color
-                                                            (background-color color selected?))
-                                              :draw-color (when selected? border-color)
-                                              :line-width (if selected? border-line-width 0)
-                                              :corner-arc-radius corner-arc-radius)
-                         child))
-          :local-id local-id
-          :mouse-event-handler mouse-event-handler)))
+   (let [pressed? (= local-id @pressed-local-id-atom)]
+     (assoc (layouts/with-margin outer-margin
+              (layouts/box margin
+                           (visuals/rectangle-2 :fill-color (if pressed?
+                                                              pressed-background-color
+                                                              (if disabled?
+                                                                disabled-color
+                                                                (background-color color selected?)))
+                                                :draw-color (when selected? border-color)
+                                                :line-width (if selected? border-line-width 0)
+                                                :corner-arc-radius corner-arc-radius)
+                           child))
+            :local-id local-id
+            :mouse-event-handler (wrap-button-mouse-event-handler local-id mouse-event-handler)))))
 
 (deftest test-disabled-node-has-gray-background
   (let [fill-color (fn [node]
@@ -155,6 +179,43 @@
                             (text "tag" text-color (visuals/default-font))
                             (fn [_node _event]))
                       [:left-margin :right-margin :top-margin :bottom-margin]))))
+
+(deftest test-node-background-is-black-while-mouse-button-is-down
+  (let [local-id [:pressed-button]
+        events (atom [])
+        button-node (fn []
+                      (node local-id
+                            [0.5 0.5 0.5]
+                            false
+                            (text "button" text-color (visuals/default-font))
+                            (fn [_node event]
+                              (swap! events conj (:type event))
+                              event)))
+        fill-color (fn [node]
+                     (-> node :children first :children first :fill-color))]
+    (try
+      (reset! pressed-local-id-atom nil)
+      (is (not= pressed-background-color (fill-color (button-node))))
+      (let [node (button-node)]
+        ((:mouse-event-handler node) node {:type :mouse-pressed
+                                           :handling-phase :on-target})
+        (is (= pressed-background-color (fill-color (button-node))))
+        ((:mouse-event-handler node) node {:type :mouse-released
+                                           :handling-phase :on-target})
+        (is (not= pressed-background-color (fill-color (button-node)))))
+      (testing "releasing outside the chip clears the pressed color"
+        (let [node (button-node)]
+          ((:mouse-event-handler node) node {:type :mouse-pressed
+                                             :handling-phase :on-target})
+          (is (= pressed-background-color (fill-color (button-node))))
+          ((:mouse-event-handler node) node {:type :mouse-left
+                                             :handling-phase :on-target})
+          (is (not= pressed-background-color (fill-color (button-node))))))
+      (testing "the original event handler still receives the events"
+        (is (= [:mouse-pressed :mouse-released :mouse-pressed :mouse-left]
+               @events)))
+      (finally
+        (reset! pressed-local-id-atom nil)))))
 
 (defn command-click?
   "Returns true when the event has the command key down."

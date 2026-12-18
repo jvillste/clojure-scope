@@ -18,7 +18,6 @@
 (def ^:private hue-golden-angle 137.508)
 (def ^:private default-label "new tag")
 (def ^:private fallback-color [0.5 0.5 0.5])
-(def ^:private add-button-margin 8)
 (def ^:private add-button-color [0.45 0.45 0.55])
 
 (def ^:private persisted-state-keys
@@ -997,18 +996,16 @@
 
 (defn- create-add-tag-button
   [state-atom font]
-  (assoc (layouts/with-margin chip/outer-margin
-           (layouts/box add-button-margin
-                        (visuals/rectangle-2 :fill-color add-button-color
-                                             :corner-arc-radius chip/corner-arc-radius)
-                        (chip/text "+" chip/text-color font)))
-         :local-id :add-tag
-         :mouse-event-handler (fn [_node event]
-                                (if (= :mouse-clicked (:type event))
-                                  (do
-                                    (add-tag! state-atom)
-                                    :stop)
-                                  event))))
+  (chip/node :add-tag
+             add-button-color
+             false
+             (chip/text "+" chip/text-color font)
+             (fn [_node event]
+               (if (= :mouse-clicked (:type event))
+                 (do
+                   (add-tag! state-atom)
+                   :stop)
+                 event))))
 
 (deftest test-add-tag-button-adds-and-associates-a-tag
   (let [var ["example.namespace" "name"]

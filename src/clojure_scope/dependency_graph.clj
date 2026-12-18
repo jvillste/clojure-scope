@@ -6383,7 +6383,7 @@
          (map (fn [var]
                 [cart-entry state-atom var tags tag-colors tag-associations])
               (sorted-cart-vars (:cart state))))))
-      (source-code-content state-atom font)))))
+      [source-code-content state-atom font]))))
 
 (deftest test-cart-scroll-views-reach-the-bottom-when-the-panel-is-narrow
   (doseq [[canvas-width panel-height] [[900 450]
