@@ -2742,7 +2742,9 @@
             (.draw graphics line-path)
             (.fill graphics head-path)
             (let [node-diameter 10.0
-                  node-radius (/ node-diameter 2)]
+                  node-radius (/ node-diameter 2)
+                  cart-node-diameter 16.0
+                  selected-node-diameter 26.0]
               (.setColor graphics node-color)
               (doseq [node-index visible-node-indices]
                 (let [x (screen-x (aget positions (int (* 2 node-index))))
@@ -2750,24 +2752,28 @@
                   (when (on-screen? x y)
                     (.setFrame node-shape (- x node-radius) (- y node-radius) node-diameter node-diameter)
                     (.fill graphics node-shape))))
+              (when (and selected-index
+                         (contains? visible-node-indices selected-index)
+                         (< (long selected-index) (long node-count)))
+                (let [x (screen-x (aget positions (int (* 2 selected-index))))
+                      y (screen-y (aget positions (int (inc (* 2 selected-index)))))
+                      radius (/ selected-node-diameter 2.0)]
+                  (when (on-screen? x y)
+                    (.setColor graphics selected-node-color)
+                    (.setFrame node-shape (- x radius) (- y radius)
+                               selected-node-diameter selected-node-diameter)
+                    (.fill graphics node-shape))))
               (.setColor graphics cart-node-color)
               (doseq [node-index (cart-node-indices state)]
                 (when (and (contains? visible-node-indices node-index)
                            (< (long node-index) (long node-count)))
                   (let [x (screen-x (aget positions (int (* 2 node-index))))
-                        y (screen-y (aget positions (int (inc (* 2 node-index)))))]
+                        y (screen-y (aget positions (int (inc (* 2 node-index)))))
+                        radius (/ cart-node-diameter 2.0)]
                     (when (on-screen? x y)
-                      (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
+                      (.setFrame node-shape (- x radius) (- y radius)
+                                 cart-node-diameter cart-node-diameter)
                       (.fill graphics node-shape)))))
-              (when (and selected-index
-                         (contains? visible-node-indices selected-index)
-                         (< (long selected-index) (long node-count)))
-                (let [x (screen-x (aget positions (int (* 2 selected-index))))
-                      y (screen-y (aget positions (int (inc (* 2 selected-index)))))]
-                  (when (on-screen? x y)
-                    (.setColor graphics selected-node-color)
-                    (.setFrame node-shape (- x 8.0) (- y 8.0) 16.0 16.0)
-                    (.fill graphics node-shape))))
               (when (and dragging? drag-start drag-current)
                 (let [[start-x start-y] drag-start
                       [current-x current-y] drag-current]
